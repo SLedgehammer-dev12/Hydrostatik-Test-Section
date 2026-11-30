@@ -49,10 +49,33 @@ export const FEATURE_LABELS = {
 
 export const SECTION_COLORS = [
   '#2563eb',
-  '#0d9488',
-  '#d97706',
+  '#0f766e',
+  '#b45309',
   '#7c3aed',
-  '#059669',
-  '#db2777',
-  '#0284c7',
+  '#047857',
+  '#be185d',
+  '#0369a1',
 ];
+
+/**
+ * Map hoop stress / SMYS ratio (%) to an NGTL-5007-aligned RGB triplet [0..1]:
+ * <70% cool blue/cyan, 70-85% green, 85-95% amber, 95-100% red, >100% magenta alert.
+ */
+export function smysColorForPct(pct) {
+  const lerp = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+  const blue = [0.145, 0.388, 0.922];   // #2563eb
+  const cyan = [0.024, 0.714, 0.831];   // #06b6d4
+  const green = [0.086, 0.639, 0.290];  // #16a34a
+  const amber = [0.918, 0.702, 0.031];  // #eab308
+  const red = [0.937, 0.267, 0.267];    // #ef4444
+  const magenta = [0.851, 0.275, 0.937]; // #d946ef
+
+  const v = Number(pct);
+  if (!Number.isFinite(v)) return blue;
+  if (v <= 50) return blue;
+  if (v <= 70) return lerp(blue, cyan, (v - 50) / 20);
+  if (v <= 85) return lerp(cyan, green, (v - 70) / 15);
+  if (v <= 95) return lerp(green, amber, (v - 85) / 10);
+  if (v <= 100) return lerp(amber, red, (v - 95) / 5);
+  return lerp(red, magenta, Math.min(1, (v - 100) / 10));
+}

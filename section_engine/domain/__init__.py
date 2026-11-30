@@ -1,6 +1,7 @@
 from .alignment import build_utm_evaluator, populate_3d_alignment
 from .geodesy import (
     KmzCrsConfig,
+    detect_coordinate_anomalies,
     detect_turkey_location_from_text,
     load_turkey_locations,
     tm_to_wgs84,
@@ -56,6 +57,7 @@ __all__ = [
     "WtBreakdownItem",
     "build_utm_evaluator",
     "compute_probes",
+    "detect_coordinate_anomalies",
     "detect_turkey_location_from_text",
     "evaluate_custom_splits",
     "evaluate_section",

@@ -228,4 +228,66 @@ def test_kmz_exporter_valid_zip_and_kml_folders():
     assert "6. Yatay Kurplar (SOME)" in folders
 
 
+def test_v110_duplicate_district_swap_xy_extrude_icons_and_geojson():
+    import json
+    import zipfile
+    from io import BytesIO
+    from section_engine.domain import (
+        HorizontalCurve,
+        KmzCrsConfig,
+        detect_coordinate_anomalies,
+        detect_turkey_location_from_text,
+        populate_3d_alignment,
+        tm_to_wgs84,
+    )
+    from section_engine.exporters import export_geojson_bytes, export_kmz_bytes, preview_kmz_coordinates
+
+    # Province context disambiguates duplicate Turkey districts (İzmir/Kemalpaşa vs Artvin/Kemalpaşa)
+    hit_izmir = detect_turkey_location_from_text("İzmir Kemalpaşa DGBH.dwg")
+    assert hit_izmir is not None
+    assert hit_izmir["province"] == "İzmir"
+    assert hit_izmir["dom_3deg"] == 27
+
+    hit_ambig = detect_turkey_location_from_text("Kemalpaşa DGBH.dwg")
+    assert hit_ambig is not None
+    assert "ambiguous_provinces" in hit_ambig and len(hit_ambig["ambiguous_provinces"]) >= 2
+
+    # Swapped X/Y anomaly detection & swap_xy toggle
+    anom = detect_coordinate_anomalies(4430000.0, 500000.0)
+    assert anom["swapped_xy"] is True
+    lat_sw, lon_sw = tm_to_wgs84(4430000.0, 500000.0, "ITRF96_TM3", central_meridian=33, swap_xy=True)
+    assert 39.8 <= lat_sw <= 40.2 and 32.9 <= lon_sw <= 33.1
+
+    profile, plan = _sample_profile_and_plan()
+    curves = [
+        HorizontalCurve(some_no="S.1", kp_m=0.0, easting_m=500000.0, northing_m=4430000.0),
+        HorizontalCurve(some_no="S.2", kp_m=4000.0, easting_m=504000.0, northing_m=4431000.0),
+    ]
+    profile = profile.model_copy(
+        update={"points": populate_3d_alignment(profile.points, curves), "horizontal_curves": curves}
+    )
+
+    crs_3d = KmzCrsConfig(crs_type="ITRF96_TM3", central_meridian=33, utm_zone=36, extrude_3d=True)
+    prev = preview_kmz_coordinates(profile, crs_3d)
+    assert prev["has_utm_coords"] is True
+
+    kmz_bytes = export_kmz_bytes(profile, plan, crs_3d)
+    with zipfile.ZipFile(BytesIO(kmz_bytes), "r") as zf:
+        names = set(zf.namelist())
+        assert "doc.kml" in names
+        assert "files/split.png" in names
+        assert "files/probe.png" in names
+        kml_txt = zf.read("doc.kml").decode("utf-8")
+        assert "<altitudeMode>absolute</altitudeMode>" in kml_txt
+        assert "<extrude>1</extrude>" in kml_txt
+        assert "<LookAt>" in kml_txt
+        assert "<ExtendedData>" in kml_txt
+
+    geojson_bytes = export_geojson_bytes(profile, plan, crs_3d)
+    gj = json.loads(geojson_bytes.decode("utf-8"))
+    assert gj["type"] == "FeatureCollection"
+    assert len(gj["features"]) >= 3
+
+
+
 

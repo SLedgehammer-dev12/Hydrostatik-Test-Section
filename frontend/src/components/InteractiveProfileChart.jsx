@@ -12,6 +12,10 @@ export default function InteractiveProfileChart({
   onAddSectionRange,
   onRemoveSplit,
   onReoptimizeRemaining,
+  selectedSectionNo = 'all',
+  onSelectSectionNo = null,
+  hoveredKp = null,
+  onHoverKp = null,
   busy,
 }) {
   const svgRef = useRef(null);
@@ -76,8 +80,11 @@ export default function InteractiveProfileChart({
   };
 
   const handlePointerMove = (e) => {
-    if (draggingIdx === null) return;
     const kp = clientXToKp(e.clientX);
+    if (kp !== null && onHoverKp) {
+      onHoverKp(kp);
+    }
+    if (draggingIdx === null) return;
     if (kp !== null) {
       onDragSplit(draggingIdx, kp, false);
     }
@@ -90,6 +97,11 @@ export default function InteractiveProfileChart({
       onDragSplit(draggingIdx, kp, true);
     }
     setDraggingIdx(null);
+  };
+
+  const handlePointerLeave = (e) => {
+    if (onHoverKp) onHoverKp(null);
+    handlePointerUp(e);
   };
 
   const handleChartClick = (e) => {
@@ -261,7 +273,7 @@ export default function InteractiveProfileChart({
           className={`profile-svg ${addMode ? 'crosshair' : ''}`}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
-          onPointerLeave={handlePointerUp}
+          onPointerLeave={handlePointerLeave}
           onClick={handleChartClick}
         >
           {/* Top elevation grid */}
@@ -300,15 +312,26 @@ export default function InteractiveProfileChart({
             const x1 = sx(sec.start_kp_m);
             const x2 = sx(sec.end_kp_m);
             const color = SECTION_COLORS[idx % SECTION_COLORS.length];
+            const isSel = selectedSectionNo !== 'all' && Number(selectedSectionNo) === sec.section_no;
             return (
-              <g key={`sec-band-${sec.section_no}`}>
+              <g
+                key={`sec-band-${sec.section_no}`}
+                style={onSelectSectionNo ? { cursor: 'pointer' } : undefined}
+                onClick={() => {
+                  if (!addMode && onSelectSectionNo) {
+                    onSelectSectionNo(isSel ? 'all' : String(sec.section_no));
+                  }
+                }}
+              >
                 <rect
                   x={x1}
                   y={padT}
                   width={Math.max(2, x2 - x1)}
                   height={topH - padT}
                   fill={color}
-                  fillOpacity={sec.feasible ? 0.08 : 0.16}
+                  fillOpacity={sec.feasible ? (isSel ? 0.22 : 0.08) : (isSel ? 0.28 : 0.16)}
+                  stroke={isSel ? color : 'none'}
+                  strokeWidth={isSel ? 1.5 : 0}
                 />
                 <text
                   x={(x1 + x2) / 2}
@@ -396,6 +419,18 @@ export default function InteractiveProfileChart({
           })}
 
           {/* Draggable inner boundary lines */}
+          {hoveredKp !== null && hoveredKp >= bounds.minKp && hoveredKp <= bounds.maxKp && (
+            <line
+              x1={sx(hoveredKp)}
+              y1={padT}
+              x2={sx(hoveredKp)}
+              y2={botY0 + botH}
+              stroke="#0ea5e9"
+              strokeWidth="1.5"
+              strokeDasharray="4 2"
+              pointerEvents="none"
+            />
+          )}
           {splitKps.map((kp, idx) => {
             const x = sx(kp);
             const isEdge = idx === 0 || idx === splitKps.length - 1;

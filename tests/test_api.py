@@ -138,4 +138,15 @@ def test_turkey_crs_and_kmz_routes():
     assert kmz_resp.status_code == 200
     assert kmz_resp.content.startswith(b"PK")
 
+    gj_resp = client.post(
+        "/api/export/geojson",
+        json={
+            "profile": profile,
+            "plan": plan,
+            "crs_config": {"crs_type": "ITRF96_TM3", "central_meridian": 33, "utm_zone": 36},
+        },
+    )
+    assert gj_resp.status_code == 200
+    assert gj_resp.json()["type"] == "FeatureCollection"
+
 

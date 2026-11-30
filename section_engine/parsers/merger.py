@@ -17,6 +17,7 @@ from section_engine.domain.models import (
 from .common import ParsedSheet, SheetSummary
 from .dwg_dxf_parser import parse_cad_file
 from .image_parser import parse_image_file
+from .kml_parser import parse_kml_or_kmz_file
 from .pdf_parser import parse_pdf_file
 from .table_parser import parse_table_file
 
@@ -24,6 +25,7 @@ CAD_EXTS = {".dwg", ".dxf"}
 PDF_EXTS = {".pdf"}
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
 TABLE_EXTS = {".xlsx", ".xls", ".csv"}
+KML_EXTS = {".kml", ".kmz"}
 
 
 def parse_single_file(file_path: str | Path, original_name: str | None = None) -> ParsedSheet:
@@ -37,6 +39,8 @@ def parse_single_file(file_path: str | Path, original_name: str | None = None) -
         return parse_image_file(path, original_name=original_name)
     if ext in TABLE_EXTS:
         return parse_table_file(path, original_name=original_name)
+    if ext in KML_EXTS:
+        return parse_kml_or_kmz_file(path, original_name=original_name)
     raise ValueError(f"Desteklenmeyen dosya formatı: {ext}")
 
 
@@ -165,6 +169,19 @@ def merge_parsed_sheets(
     )
     default_wt = merged_wt[0].wall_thickness_mm if merged_wt else 10.0
 
+    def _merge_class_zones(zones: list[LocationClassZone]) -> list[LocationClassZone]:
+        if not zones:
+            return []
+        ordered_zones = sorted(zones, key=lambda z: (z.start_kp_m, z.end_kp_m))
+        merged: list[LocationClassZone] = [ordered_zones[0]]
+        for z in ordered_zones[1:]:
+            prev = merged[-1]
+            if prev.location_class == z.location_class and z.start_kp_m <= prev.end_kp_m + 25.0:
+                merged[-1] = prev.model_copy(update={"end_kp_m": max(prev.end_kp_m, z.end_kp_m)})
+            else:
+                merged.append(z)
+        return merged
+
     profile = PipelineProfile(
         project_name=project_name,
         od_mm=od_mm or 406.4,
@@ -175,7 +192,7 @@ def merge_parsed_sheets(
         default_location_class=default_cls or 1,
         points=dedup_points,
         wt_segments=merged_wt,
-        class_zones=sorted(all_cls, key=lambda c: c.start_kp_m),
+        class_zones=_merge_class_zones(all_cls),
         features=dedup_feats,
         water_sources=dedup_waters,
         horizontal_curves=dedup_curves,

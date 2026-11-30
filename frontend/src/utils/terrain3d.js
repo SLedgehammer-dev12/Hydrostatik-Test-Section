@@ -37,16 +37,17 @@ function fbm(x, y, octaves = 4) {
  */
 export function computeTrenchLevels(groundY, rawPipeY, pipeRadius = 0.62, isTrueScale = false) {
   if (isTrueScale) {
-    const naturalCover = Math.max(groundY - rawPipeY, 1.0);
+    // rawPipeY represents pipe centerline elevation; avoid subtracting pipeRadius twice
+    const centerlineOffset = Math.max(groundY - rawPipeY, pipeRadius + 0.55);
     const bedding = 0.15;
-    const trenchDepth = naturalCover + pipeRadius * 2 + bedding;
-    const floorY = groundY - trenchDepth;
-    const bedTopY = floorY + bedding;
-    const seatedPipeY = bedTopY + pipeRadius;
+    const seatedPipeY = groundY - centerlineOffset;
+    const bedTopY = seatedPipeY - pipeRadius;
+    const floorY = bedTopY - bedding;
+    const trenchDepth = groundY - floorY;
     return { floorY, bedTopY, seatedPipeY, trenchDepth };
   }
   const naturalCover = Math.max(groundY - rawPipeY, 0);
-  const trenchDepth = Math.max(naturalCover + pipeRadius * 1.6, pipeRadius * 3.6);
+  const trenchDepth = Math.max(naturalCover + pipeRadius * 1.6, pipeRadius * 3.4);
   const floorY = groundY - trenchDepth;
   const bedTopY = floorY + 0.18;
   const seatedPipeY = bedTopY + pipeRadius;
@@ -280,10 +281,15 @@ export function buildTerrainAndTrench({
   const isCutaway = trenchMode === 'cutaway';
 
   const floorHalf = isTrueScale ? Math.max(pipeRadius + 0.35, 0.55) : 1.15;
-  const topHalf = isTrueScale ? Math.max(pipeRadius + 1.15, 1.35) : 2.55;
-  const rowEdge = isTrueScale ? 5.5 : 6.2;
-  const midWing = isTrueScale ? 11.0 : isCurved ? 11.5 : 14.0;
-  const outerWing = isTrueScale ? 18.0 : isCurved ? 16.0 : 24.0;
+  const avgDepth =
+    sampledPoints.reduce((acc, p) => acc + Math.max(p.ground_elev_m - (p.pipe_elev_m ?? p.ground_elev_m - 1.5), 1.5), 0) /
+    Math.max(nStations, 1);
+  const topHalf = isTrueScale
+    ? Math.max(pipeRadius + 1.15, floorHalf + Math.min(avgDepth, 8.0) * 0.45)
+    : 2.55;
+  const rowEdge = isTrueScale ? Math.max(topHalf + 2.8, 5.5) : 6.2;
+  const midWing = isTrueScale ? Math.max(rowEdge + 5.0, 11.0) : isCurved ? 9.5 : 14.0;
+  const outerWing = isTrueScale ? Math.max(midWing + 6.5, 18.0) : isCurved ? 13.5 : 24.0;
   const sandHalfW = isTrueScale ? Math.max(pipeRadius + 0.30, 0.50) : 1.02;
   const cutEdge = isTrueScale ? 0.02 : 0.03;
 
@@ -311,7 +317,7 @@ export function buildTerrainAndTrench({
     };
   });
 
-  // Compute local horizontal tangent (tx, tz) and right normal (nx, nz) = (-tz, tx) per station
+  // Compute local horizontal tangent, right normal, and curvature radius limit to avoid inner-wing folding
   const stationWorld = worldRaw.map((st, idx) => {
     const prev = worldRaw[Math.max(0, idx - 1)];
     const next = worldRaw[Math.min(nStations - 1, idx + 1)];
@@ -320,16 +326,48 @@ export function buildTerrainAndTrench({
     const len = Math.hypot(dx, dz);
     const tx = len > 1e-6 ? dx / len : 1.0;
     const tz = len > 1e-6 ? dz / len : 0.0;
+
+    let maxInnerLeft = outerWing;
+    let maxInnerRight = outerWing;
+    if (isCurved && idx > 0 && idx < nStations - 1) {
+      const d1x = st.x - prev.x;
+      const d1z = st.z - prev.z;
+      const d2x = next.x - st.x;
+      const d2z = next.z - st.z;
+      const l1 = Math.hypot(d1x, d1z);
+      const l2 = Math.hypot(d2x, d2z);
+      if (l1 > 1e-4 && l2 > 1e-4) {
+        const cross = (d1x / l1) * (d2z / l2) - (d1z / l1) * (d2x / l2);
+        const absAngle = Math.asin(Math.min(1.0, Math.abs(cross)));
+        if (absAngle > 0.005) {
+          const approxR = (0.5 * (l1 + l2)) / absAngle;
+          const safeLim = Math.max(topHalf + 0.5, approxR * 0.82);
+          // cross > 0 curves toward +right normal; clamp that side
+          if (cross > 0) maxInnerRight = Math.min(outerWing, safeLim);
+          else maxInnerLeft = Math.min(outerWing, safeLim);
+        }
+      }
+    }
+
     return {
       ...st,
       tx,
       tz,
       nx: -tz,
       nz: tx,
+      maxInnerLeft,
+      maxInnerRight,
     };
   });
 
-  const ptAt = (st, zOff, y) => [st.x + st.nx * zOff, y, st.z + st.nz * zOff];
+  const clampZOff = (st, zOff) => {
+    if (zOff < 0) return Math.max(zOff, -st.maxInnerLeft);
+    return Math.min(zOff, st.maxInnerRight);
+  };
+  const ptAt = (st, zOff, y) => {
+    const cz = clampZOff(st, zOff);
+    return [st.x + st.nx * cz, y, st.z + st.nz * cz];
+  };
 
   const baseSkirtY = Math.min(...stationWorld.map((s) => s.floorY)) - (isTrueScale ? 2.5 : 5.5);
 
@@ -461,7 +499,7 @@ export function buildTerrainAndTrench({
     );
   }
 
-  // Sand bedding ribbon directly under the pipe (from floorY up to bedTopY)
+  // Sand bedding ribbon directly under the pipe (clipped at z >= cutEdge in cutaway mode)
   const sandMat = track(
     new THREE.MeshStandardMaterial({
       map: textures.sandMap,
@@ -472,7 +510,7 @@ export function buildTerrainAndTrench({
       side: THREE.DoubleSide,
     })
   );
-  const cutSandNeg = isTrueScale ? -Math.max(pipeRadius * 1.1, 0.28) : -0.45;
+  const cutSandNeg = cutEdge;
   group.add(
     buildStripMesh(
       nStations,
@@ -489,7 +527,7 @@ export function buildTerrainAndTrench({
     )
   );
 
-  // Yellow warning tape positioned DIAGONALLY above & behind the pipe in cutaway mode
+  // Yellow warning tape clipped cleanly inside backfilled cutaway face (z >= cutEdge)
   if (isCutaway) {
     const tapeMat = track(
       new THREE.MeshStandardMaterial({
@@ -509,8 +547,8 @@ export function buildTerrainAndTrench({
           const yOuter = isTrueScale
             ? Math.min(st.groundY - 0.12, yInner + 0.18)
             : Math.min(st.groundY - 0.16, yInner + 0.25);
-          const t0 = isTrueScale ? -0.22 : -0.32;
-          const t1 = isTrueScale ? 0.25 : 0.35;
+          const t0 = cutEdge + 0.02;
+          const t1 = isTrueScale ? Math.max(t0 + 0.28, 0.34) : Math.max(t0 + 0.35, 0.45);
           return [ptAt(st, t0, yInner), ptAt(st, t1, yOuter)];
         },
         tapeMat,

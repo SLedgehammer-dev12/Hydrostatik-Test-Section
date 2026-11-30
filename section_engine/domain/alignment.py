@@ -71,10 +71,10 @@ def build_utm_evaluator(
 
         to_kp = c.to_kp_m if c.to_kp_m is not None else c.kp_m
         tf_kp = c.tf_kp_m if c.tf_kp_m is not None else c.kp_m
-        if i == 0 and c.to_kp_m is None and c.tf_kp_m is None:
+        if i == 0 and c.to_kp_m is None and c.tf_kp_m is None and abs(c.kp_m) < 1e-6:
             to_kp = min_kp
             tf_kp = min_kp
-        elif i == len(dedup) - 1 and c.to_kp_m is None and c.tf_kp_m is None:
+        elif i == len(dedup) - 1 and c.to_kp_m is None and c.tf_kp_m is None and c.kp_m <= min_kp:
             to_kp = max(max_kp, (nodes[-1].tf_kp if nodes else min_kp) + 1.0)
             tf_kp = to_kp
 
@@ -154,17 +154,36 @@ def build_utm_evaluator(
                         nd.center[0] + nd.radius * math.cos(ang),
                         nd.center[1] + nd.radius * math.sin(ang),
                     )
+                if nd.tf_kp > nd.to_kp + 1e-4:
+                    frac = (kp - nd.to_kp) / (nd.tf_kp - nd.to_kp)
+                    return (
+                        nd.pt_start[0] + frac * (nd.pt_end[0] - nd.pt_start[0]),
+                        nd.pt_start[1] + frac * (nd.pt_end[1] - nd.pt_start[1]),
+                    )
                 return nd.pt_start
 
             if idx < len(nodes) - 1:
                 nxt = nodes[idx + 1]
-                if nd.tf_kp < kp < nxt.to_kp:
+                if nd.tf_kp <= kp <= nxt.to_kp:
                     span = max(nxt.to_kp - nd.tf_kp, 1e-6)
                     frac = (kp - nd.tf_kp) / span
                     return (
                         nd.pt_end[0] + frac * (nxt.pt_start[0] - nd.pt_end[0]),
                         nd.pt_end[1] + frac * (nxt.pt_start[1] - nd.pt_end[1]),
                     )
+                if nxt.to_kp < kp <= nxt.tf_kp:
+                    continue
+
+        # Fallback linear interpolation across out-of-order / overlapping curve intervals
+        for idx in range(len(nodes) - 1):
+            a_nd, b_nd = nodes[idx], nodes[idx + 1]
+            if a_nd.kp_center <= kp <= b_nd.kp_center:
+                span = max(b_nd.kp_center - a_nd.kp_center, 1e-6)
+                frac = (kp - a_nd.kp_center) / span
+                return (
+                    a_nd.pt_end[0] + frac * (b_nd.pt_start[0] - a_nd.pt_end[0]),
+                    a_nd.pt_end[1] + frac * (b_nd.pt_start[1] - a_nd.pt_end[1]),
+                )
 
         return nodes[-1].pt_end
 
@@ -186,23 +205,37 @@ def populate_3d_alignment(
     eval_xy = build_utm_evaluator(curves, ordered_pts[0].kp_m, ordered_pts[-1].kp_m)
 
     if eval_xy is None:
-        pts_with_plan = [
-            p for p in ordered_pts if p.plan_x_m is not None and p.plan_z_m is not None
-        ]
+        pts_with_plan = sorted(
+            [p for p in ordered_pts if p.plan_x_m is not None and p.plan_z_m is not None],
+            key=lambda p: p.kp_m,
+        )
         if len(pts_with_plan) >= 2:
             origin_x = pts_with_plan[0].plan_x_m or 0.0
             origin_z = pts_with_plan[0].plan_z_m or 0.0
-            return [
-                p.model_copy(
-                    update={
-                        "plan_x_m": round((p.plan_x_m - origin_x), 3),
-                        "plan_z_m": round((p.plan_z_m - origin_z), 3),
-                    }
-                )
-                if p.plan_x_m is not None and p.plan_z_m is not None
-                else p
-                for p in ordered_pts
-            ]
+            pkps = [p.kp_m for p in pts_with_plan]
+            pxs = [(p.plan_x_m or 0.0) - origin_x for p in pts_with_plan]
+            pzs = [(p.plan_z_m or 0.0) - origin_z for p in pts_with_plan]
+
+            def _interp_plan(k: float) -> tuple[float, float]:
+                if k <= pkps[0]:
+                    return (pxs[0], pzs[0])
+                if k >= pkps[-1]:
+                    return (pxs[-1], pzs[-1])
+                for idx in range(len(pkps) - 1):
+                    if pkps[idx] <= k <= pkps[idx + 1]:
+                        sp = max(pkps[idx + 1] - pkps[idx], 1e-6)
+                        fr = (k - pkps[idx]) / sp
+                        return (pxs[idx] + fr * (pxs[idx + 1] - pxs[idx]), pzs[idx] + fr * (pzs[idx + 1] - pzs[idx]))
+                return (pxs[-1], pzs[-1])
+
+            out = []
+            for p in ordered_pts:
+                if p.plan_x_m is not None and p.plan_z_m is not None:
+                    rx, rz = p.plan_x_m - origin_x, p.plan_z_m - origin_z
+                else:
+                    rx, rz = _interp_plan(p.kp_m)
+                out.append(p.model_copy(update={"plan_x_m": round(rx, 3), "plan_z_m": round(rz, 3)}))
+            return out
         return ordered_pts
 
     raw_coords = [eval_xy(p.kp_m) for p in ordered_pts]

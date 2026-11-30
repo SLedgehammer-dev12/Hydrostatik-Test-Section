@@ -18,3 +18,6 @@ HydroSection.app/
 *.dxf.tmp
 hizan hesaplama 21.09.2026.pdf
 bundled_bin/
+skills/
+.agents/
+.opencode/

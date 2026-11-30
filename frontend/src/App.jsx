@@ -21,6 +21,8 @@ const DEFAULT_POLICY = {
   isolate_crossings_as_pretest: false,
   locked_split_kps: [],
   water_source_preference_weight: 1.0,
+  local_smys_check: false,
+  penalize_steep_headers: true,
 };
 
 function formatNetworkError(err, fallback) {
@@ -45,6 +47,8 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [selectedSectionNo, setSelectedSectionNo] = useState('all');
+  const [hoveredKp, setHoveredKp] = useState(null);
 
   useEffect(() => {
     fetch('/api/health')
@@ -255,7 +259,7 @@ export default function App() {
         </div>
         <div className="status-badges">
           <span className="badge ok">Yerel / Offline</span>
-          <span className="badge">v{health?.version || '1.0.0'}</span>
+          <span className="badge">v{health?.version || '1.1.0'}</span>
           {health?.dwg2dxf && <span className="badge">DWG Hazır</span>}
           {health?.ocr_engine && health.ocr_engine !== 'none' && <span className="badge">OCR: {health.ocr_engine}</span>}
           <button
@@ -303,7 +307,7 @@ export default function App() {
         <div className="card">
           <h3>Plan–Profil Paftalarını Yükleyin (Çoklu Dosya)</h3>
           <p className="muted">
-            Birden fazla <code>.DWG</code>, <code>.DXF</code>, <code>.PDF</code> (vektörel veya taranmış), görsel (<code>.PNG/.JPG</code>) veya <code>.XLSX/.CSV</code> dosyasını seçin. Program tüm paftaları KP sırasına göre otomatik birleştirir.
+            Birden fazla <code>.DWG</code>, <code>.DXF</code>, <code>.PDF</code> (vektörel veya taranmış), görsel (<code>.PNG/.JPG</code>), <code>.XLSX/.CSV</code> veya Google Earth (<code>.KML/.KMZ</code>) dosyasını seçin. Program tüm paftaları KP sırasına göre otomatik birleştirir.
           </p>
 
           <div className="form-grid" style={{ maxWidth: 460, marginBottom: 16 }}>
@@ -316,11 +320,11 @@ export default function App() {
           <label className="dropzone">
             <Upload size={32} />
             <strong>Dosyaları seçmek için tıklayın</strong>
-            <span>Desteklenenler: .dwg, .dxf, .pdf, .png, .jpg, .tiff, .xlsx, .xls, .csv</span>
+            <span>Desteklenenler: .dwg, .dxf, .pdf, .png, .jpg, .tiff, .xlsx, .xls, .csv, .kml, .kmz</span>
             <input
               type="file"
               multiple
-              accept=".dwg,.dxf,.pdf,.png,.jpg,.jpeg,.tif,.tiff,.bmp,.webp,.xlsx,.xls,.csv"
+              accept=".dwg,.dxf,.pdf,.png,.jpg,.jpeg,.tif,.tiff,.bmp,.webp,.xlsx,.xls,.csv,.kml,.kmz"
               onChange={(e) => setFiles(Array.from(e.target.files || []))}
             />
           </label>
@@ -410,8 +414,10 @@ export default function App() {
               <strong>{fmtNum(plan.total_length_m / 1000, 2)} km</strong>
             </div>
             <div className="kpi-card">
-              <span>Toplam Hacim</span>
-              <strong>{fmtNum(plan.total_volume_m3, 1)} m³</strong>
+              <span>Toplam / Net Su İhtiyacı</span>
+              <strong>
+                {fmtNum(plan.total_volume_m3, 1)} / {fmtNum(plan.net_water_demand_m3 || plan.total_volume_m3, 1)} m³
+              </strong>
             </div>
             <div className={`kpi-card ${plan.feasible_all ? 'ok' : 'fail'}`}>
               <span>Şartname Uyumu</span>
@@ -424,6 +430,10 @@ export default function App() {
             plan={plan}
             lockedSplits={lockedSplits}
             mode="sections"
+            selectedSectionNo={selectedSectionNo}
+            onSelectSectionNo={setSelectedSectionNo}
+            hoveredKp={hoveredKp}
+            onHoverKp={setHoveredKp}
           />
 
           <InteractiveProfileChart
@@ -436,6 +446,10 @@ export default function App() {
             onAddSectionRange={handleAddSectionRange}
             onRemoveSplit={handleRemoveSplit}
             onReoptimizeRemaining={() => runOptimize(lockedSplits)}
+            selectedSectionNo={selectedSectionNo}
+            onSelectSectionNo={setSelectedSectionNo}
+            hoveredKp={hoveredKp}
+            onHoverKp={setHoveredKp}
             busy={busy}
           />
 
@@ -453,6 +467,9 @@ export default function App() {
                     <th>Pmin (bar)</th>
                     <th>Pmax (bar)</th>
                     <th>Pstart / Pend (bar)</th>
+                    <th>Başlık 1.33× (bar)</th>
+                    <th>Vp (m³/bar)</th>
+                    <th>dP/dT (bar/°C)</th>
                     <th>Limit WT (mm)</th>
                     <th>%SMYS</th>
                     <th>Prob</th>
@@ -461,7 +478,11 @@ export default function App() {
                 </thead>
                 <tbody>
                   {plan.sections.map((s) => (
-                    <tr key={s.section_no}>
+                    <tr
+                      key={s.section_no}
+                      style={selectedSectionNo !== 'all' && Number(selectedSectionNo) === s.section_no ? { background: '#eff6ff' } : undefined}
+                      onClick={() => setSelectedSectionNo(selectedSectionNo === String(s.section_no) ? 'all' : String(s.section_no))}
+                    >
                       <td><strong>{s.label}</strong></td>
                       <td>{s.start_kp_formatted} – {s.end_kp_formatted}</td>
                       <td>{fmtNum(s.length_m, 1)}</td>
@@ -470,6 +491,9 @@ export default function App() {
                       <td>{fmtNum(s.p_min_bar, 2)}</td>
                       <td>{fmtNum(s.p_max_bar, 2)}</td>
                       <td>{fmtNum(s.p_start_bar, 2)} / {fmtNum(s.p_end_bar, 2)}</td>
+                      <td>{fmtNum(s.header_rating_bar, 1)}</td>
+                      <td>{fmtNum(s.vp_m3_per_bar, 3)}</td>
+                      <td>{fmtNum(s.dp_dt_bar_per_c, 2)}</td>
                       <td>{fmtNum(s.limiting_wt_mm, 2)}</td>
                       <td>%{fmtNum(s.smys_utilization_pct, 1)}</td>
                       <td>{s.probes.length} adet</td>
@@ -477,7 +501,7 @@ export default function App() {
                         {s.feasible ? (
                           <span className="pill pass"><CheckCircle2 size={14} /> UYGUN</span>
                         ) : (
-                          <span className="pill fail" title={s.infeasible_reasons.join(' ')}>
+                          <span className="pill fail" title={(s.infeasibility_causes || s.infeasible_reasons).join(' ')}>
                             <AlertCircle size={14} /> AŞIM
                           </span>
                         )}
@@ -513,7 +537,7 @@ export default function App() {
       <UpdateModal
         open={updateModalOpen}
         onClose={() => setUpdateModalOpen(false)}
-        currentVersion={health?.version || '1.0.0'}
+        currentVersion={health?.version || '1.1.0'}
       />
     </div>
   );

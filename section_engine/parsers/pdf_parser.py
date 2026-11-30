@@ -7,6 +7,7 @@ import fitz  # PyMuPDF
 
 from section_engine.domain.models import (
     ElevationPoint,
+    HorizontalCurve,
     LocationClassZone,
     SpecialFeature,
     WallThicknessSegment,
@@ -17,15 +18,17 @@ from .common import (
     CLASS_PATTERN,
     DESIGN_P_PATTERN,
     GRADE_PATTERN,
+    LABELED_WT_PATTERN,
     OD_PATTERN,
     SMYS_PATTERN,
-    WT_PATTERN,
+    OcrToken,
     ParsedSheet,
     classify_feature_text,
+    extract_profile_from_tokens,
     parse_kp_to_m,
     parse_number,
 )
-from .image_parser import run_offline_ocr_on_image_bytes
+from .image_parser import _DEFAULT_OCR_TEXT_FN, run_offline_ocr_on_image_bytes, run_offline_ocr_tokens
 
 
 def _extract_vector_profile_from_page(
@@ -70,22 +73,6 @@ def _extract_vector_profile_from_page(
         return ([], [])
 
     # 2. Locate vertical elevation axis ticks to the left of x_min_tick (or near left edge)
-    elev_ticks: list[tuple[float, float]] = []  # (y_center, elev_m)
-    for w in words:
-        x_c = (w[0] + w[2]) * 0.5
-        y_c = (w[1] + w[3]) * 0.5
-        if x_c <= x_min_tick + 15.0 and y_c <= best_kp_row[0][1] + 25.0:
-            val = parse_number(w[4])
-            if val is not None and -200.0 <= val <= 4000.0 and "+" not in w[4]:
-                elev_ticks.append((y_c, val))
-
-    # Pick collinear vertical column of elevation ticks
-    elev_cols: list[list[tuple[float, float]]] = []
-    for y_c, val in elev_ticks:
-        # match against x_c of corresponding word? We kept only (y_c, val); check monotonicity in Y
-        pass
-
-    # Re-filter with x coordinate so we cluster by x column
     elev_candidates: list[tuple[float, float, float]] = []
     for w in words:
         x_c = (w[0] + w[2]) * 0.5
@@ -194,6 +181,30 @@ def _extract_tabular_lines(text: str, filename: str) -> list[ElevationPoint]:
     return points
 
 
+def _extract_some_curves_from_text(text: str) -> list[HorizontalCurve]:
+    """Extract horizontal curve (SOME / S.N) entries when a curve table is present in PDF/OCR text."""
+    curves: list[HorizontalCurve] = []
+    some_re = re.compile(r"\b(?:SOME|S\.?\s*)(\d{1,4})\b", re.I)
+    for line in text.splitlines():
+        m_some = some_re.search(line)
+        kp = parse_kp_to_m(line)
+        if not m_some or kp is None:
+            continue
+        nums = [parse_number(tok) for tok in re.findall(r"\d{3,8}(?:[.,]\d+)?", line)]
+        east = next((n for n in nums if n and 200_000.0 <= n <= 850_000.0), None)
+        north = next((n for n in nums if n and 3_800_000.0 <= n <= 4_800_000.0), None)
+        if east is not None and north is not None:
+            curves.append(
+                HorizontalCurve(
+                    some_no=f"S.{m_some.group(1)}",
+                    kp_m=round(kp, 2),
+                    easting_m=east,
+                    northing_m=north,
+                )
+            )
+    return curves
+
+
 def _extract_metadata_from_text(
     text: str, min_kp: float, max_kp: float
 ) -> tuple[
@@ -205,11 +216,13 @@ def _extract_metadata_from_text(
     list[LocationClassZone],
     list[SpecialFeature],
     list[WaterSourcePoint],
+    list[str],
 ]:
     od_mm = None
     smys_mpa = None
     grade = None
     design_p = None
+    meta_warnings: list[str] = []
 
     m_od = OD_PATTERN.search(text)
     if m_od:
@@ -225,7 +238,7 @@ def _extract_metadata_from_text(
         design_p = parse_number(m_dp.group(1))
 
     wt_vals: list[float] = []
-    for m in WT_PATTERN.finditer(text):
+    for m in LABELED_WT_PATTERN.finditer(text):
         val = parse_number(m.group(1))
         if val and 2.0 <= val <= 60.0 and all(abs(val - existing) > 0.05 for existing in wt_vals):
             wt_vals.append(val)
@@ -244,8 +257,11 @@ def _extract_metadata_from_text(
             )
         )
     elif len(wt_vals) > 1 and max_kp > min_kp:
-        # Evenly warn/segment if explicit transition KP wasn't paired in text
         step = (max_kp - min_kp) / len(wt_vals)
+        meta_warnings.append(
+            f"PDF içinde {len(wt_vals)} farklı et kalınlığı ({', '.join(f'{w:.1f}' for w in wt_vals)} mm) bulundu "
+            "ancak geçiş KP'leri ayrıştırılamadı; doğrulama ekranından geçiş KP'lerini kontrol edin."
+        )
         for idx, wt in enumerate(wt_vals):
             wt_segments.append(
                 WallThicknessSegment(
@@ -276,7 +292,8 @@ def _extract_metadata_from_text(
         ftype, force_split, forbid_header = cls_info
         kp = parse_kp_to_m(line)
         if kp is None:
-            kp = 0.5 * (min_kp + max_kp)
+            # Skip un-KPed legend/title-block lines instead of placing phantom crossings
+            continue
         features.append(
             SpecialFeature(
                 kp_start_m=kp,
@@ -285,52 +302,114 @@ def _extract_metadata_from_text(
                 name=line.strip()[:60],
                 force_split=force_split,
                 forbid_header=forbid_header,
-                confidence=0.7,
+                confidence=0.72,
             )
         )
         if ftype == "wet_stream":
             water_sources.append(WaterSourcePoint(kp_m=kp, name=line.strip()[:45], has_road_access=True))
 
-    return od_mm, smys_mpa, grade, design_p, wt_segments, class_zones, features, water_sources
+    return od_mm, smys_mpa, grade, design_p, wt_segments, class_zones, features, water_sources, meta_warnings
 
 
 def parse_pdf_file(file_path: str | Path, original_name: str | None = None) -> ParsedSheet:
-    """Parse vector or scanned PDF plan-profile sheets (offline OCR fallback)."""
+    """Parse vector, scanned, or mixed PDF plan-profile sheets (tiled offline OCR fallback)."""
     path = Path(file_path)
     filename = original_name or path.name
 
     all_text_parts: list[str] = []
-    vector_points: list[ElevationPoint] = []
+    points: list[ElevationPoint] = []
     warnings: list[str] = []
-    parser_mode = "pdf_vector"
+    has_vector_pts = False
+    has_ocr_pts = False
+    max_pages = 100
 
     with fitz.open(str(path)) as doc:
         if doc.is_encrypted:
             raise ValueError(f"Şifreli PDF okunamadı: {filename}")
 
-        for page_idx in range(min(len(doc), 15)):
+        total_pages = len(doc)
+        if total_pages > max_pages:
+            warnings.append(
+                f"{filename}: PDF {total_pages} sayfa içeriyor; ilk {max_pages} sayfa işlendi."
+            )
+
+        for page_idx in range(min(total_pages, max_pages)):
             page = doc[page_idx]
             txt = page.get_text("text") or ""
             if len(txt.strip()) >= 40:
+                # Filter out bottom-right title-block/antet text for crossing feature matching while keeping full metadata text
+                words = page.get_text("words") or []
+                rect = page.rect
+                filtered_words = [
+                    w for w in words
+                    if not (w[0] > rect.width * 0.72 and w[1] > rect.height * 0.72 and len(txt) > 300)
+                ]
                 all_text_parts.append(txt)
+
                 pts, warn = _extract_vector_profile_from_page(page, filename)
-                vector_points.extend(pts)
-                warnings.extend(warn)
+                if len(pts) >= 2:
+                    points.extend(pts)
+                    warnings.extend(warn)
+                    has_vector_pts = True
+                else:
+                    word_tokens = [
+                        OcrToken(
+                            text=str(w[4]),
+                            confidence=0.88,
+                            x0=float(w[0]),
+                            y0=float(w[1]),
+                            x1=float(w[2]),
+                            y1=float(w[3]),
+                        )
+                        for w in filtered_words
+                    ]
+                    sp_pts, _, _, _, _ = extract_profile_from_tokens(word_tokens, filename)
+                    if len(sp_pts) >= 2:
+                        points.extend(sp_pts)
+                        has_vector_pts = True
+                    else:
+                        tab_pts = _extract_tabular_lines(txt, filename)
+                        if tab_pts:
+                            points.extend(tab_pts)
+                            has_vector_pts = True
             else:
-                # Scanned PDF -> render & offline OCR
-                parser_mode = "pdf_ocr"
+                # Scanned PDF -> render & offline OCR (tiled if wide A1/A0)
                 pix = page.get_pixmap(dpi=220)
-                ocr_text = run_offline_ocr_on_image_bytes(pix.tobytes("png"))
-                if ocr_text:
-                    all_text_parts.append(ocr_text)
+                png_bytes = pix.tobytes("png")
+                if run_offline_ocr_on_image_bytes is not _DEFAULT_OCR_TEXT_FN:
+                    ocr_text = run_offline_ocr_on_image_bytes(png_bytes)
+                    if ocr_text:
+                        all_text_parts.append(ocr_text)
+                        tab_pts = _extract_tabular_lines(ocr_text, filename)
+                        if tab_pts:
+                            points.extend(tab_pts)
+                            has_ocr_pts = True
+                else:
+                    ocr_tokens, _eng, ocr_warn = run_offline_ocr_tokens(png_bytes)
+                    if ocr_tokens:
+                        all_text_parts.append("\n".join(t.text for t in ocr_tokens))
+                        sp_pts, _, _, _, _ = extract_profile_from_tokens(ocr_tokens, filename)
+                        if len(sp_pts) >= 2:
+                            points.extend(sp_pts)
+                            has_ocr_pts = True
+                        else:
+                            tab_pts = _extract_tabular_lines("\n".join(t.text for t in ocr_tokens), filename)
+                            if tab_pts:
+                                points.extend(tab_pts)
+                                has_ocr_pts = True
+                    elif ocr_warn:
+                        warnings.append(f"{filename} (Sayfa {page_idx + 1}): {ocr_warn}")
+
+    if has_vector_pts and has_ocr_pts:
+        parser_mode = "pdf_mixed"
+    elif has_ocr_pts:
+        parser_mode = "pdf_ocr"
+    elif has_vector_pts:
+        parser_mode = "pdf_vector"
+    else:
+        parser_mode = "pdf_vector"
 
     combined_text = "\n".join(all_text_parts)
-    points = vector_points
-    if len(points) < 2 and combined_text:
-        points = _extract_tabular_lines(combined_text, filename)
-        if points:
-            parser_mode = f"{parser_mode}_tabular"
-
     if not points:
         warnings.append(
             f"{filename}: PDF içinden doğrudan KP-kot dizisi çıkarılamadı; doğrulama ekranında kontrol edin veya Excel/DXF yükleyin."
@@ -338,11 +417,21 @@ def parse_pdf_file(file_path: str | Path, original_name: str | None = None) -> P
 
     min_kp = min((p.kp_m for p in points), default=0.0)
     max_kp = max((p.kp_m for p in points), default=0.0)
-    od_mm, smys_mpa, grade, design_p, wt_segs, cls_zones, feats, waters = _extract_metadata_from_text(
+    od_mm, smys_mpa, grade, design_p, wt_segs, cls_zones, feats, waters, meta_warns = _extract_metadata_from_text(
         combined_text, min_kp, max_kp
     )
+    warnings.extend(meta_warns)
+    curves = _extract_some_curves_from_text(combined_text)
 
-    confidence = 0.85 if vector_points else (0.68 if points else 0.3)
+    if points:
+        confidence = round(sum(p.confidence for p in points) / len(points), 3)
+        if has_ocr_pts and confidence < 0.75:
+            warnings.append(
+                f"{filename}: Taranmış PDF OCR ortalama güveni düşük (%{confidence * 100:.0f}); KP-kot değerlerini kontrol edin."
+            )
+    else:
+        confidence = 0.3
+
     return ParsedSheet(
         filename=filename,
         file_type="pdf",
@@ -352,6 +441,7 @@ def parse_pdf_file(file_path: str | Path, original_name: str | None = None) -> P
         class_zones=cls_zones,
         features=feats,
         water_sources=waters,
+        horizontal_curves=curves,
         od_mm=od_mm,
         smys_mpa=smys_mpa,
         material_grade=grade,

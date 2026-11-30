@@ -387,13 +387,81 @@ body {
   margin-bottom: 10px;
 }
 
+.viewport-3d-wrap {
+  position: relative;
+  width: 100%;
+}
+
 .viewport-3d {
   width: 100%;
-  height: 440px;
+  height: 460px;
   border-radius: 10px;
   overflow: hidden;
   border: 1px solid #cbd5e1;
   background: #dbeafe;
+}
+
+.smys-colorbar {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 10;
+  background: rgba(15, 23, 42, 0.88);
+  color: #f8fafc;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  font-size: 0.74rem;
+  backdrop-filter: blur(6px);
+  pointer-events: auto;
+  min-width: 162px;
+}
+
+.smys-colorbar-bar {
+  height: 10px;
+  border-radius: 999px;
+  margin: 6px 0 4px;
+  background: linear-gradient(90deg, #2563eb 0%, #06b6d4 30%, #16a34a 55%, #eab308 75%, #ef4444 90%, #d946ef 100%);
+}
+
+.smys-colorbar-ticks {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.68rem;
+  color: #cbd5e1;
+}
+
+.inspect-badge-3d {
+  position: absolute;
+  bottom: 12px;
+  left: 12px;
+  z-index: 10;
+  background: rgba(15, 23, 42, 0.92);
+  color: #f8fafc;
+  padding: 8px 12px;
+  border-radius: 9px;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  font-size: 0.78rem;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(560px, 92%);
+}
+
+.telemetry-hud-1-1 {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  padding: 7px 12px;
+  border-radius: 8px;
+  background: #0f172a;
+  color: #e2e8f0;
+  font-size: 0.8rem;
+  margin-bottom: 8px;
+}
+.telemetry-hud-1-1 strong {
+  color: #38bdf8;
 }
 
 .card.card-3d-fullscreen {

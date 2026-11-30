@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 import re
 from pydantic import BaseModel, Field
 
@@ -15,7 +16,10 @@ from section_engine.domain.models import (
 
 KP_PATTERN = re.compile(r"(?<!\d)(-?\d{1,3})\s*\+\s*(\d{1,3}(?:[.,]\d+)?)")
 WT_PATTERN = re.compile(
-    r"(?i)(?:wt|et\s*kal[ıi]nl[ıi][ğg][ıi]|wall\s*thickness)?\s*[:=]?\s*(?<![\d.,])(\d{1,2}(?:[.,]\d{1,2})?)\s*mm\b"
+    r"(?i)(?:wt|w\.t\.|s\.t\.|et\s*kal[ıi]nl[ıi][ğg][ıi]|wall\s*thickness)?\s*[:=]?\s*(?<![\d.,])(\d{1,2}(?:[.,]\d{1,2})?)\s*mm\b"
+)
+LABELED_WT_PATTERN = re.compile(
+    r"(?i)(?:wt|w\.t\.|s\.t\.|et\s*kal[ıi]nl[ıi][ğg][ıi]|kal[ıi]nl[ıi][ğg][ıi]|wall\s*thickness)\s*[:=]?\s*(?<![\d.,])(\d{1,2}(?:[.,]\d{1,2})?)\s*mm\b"
 )
 OD_PATTERN = re.compile(
     r"(?i)(?:od|d[ıi][şs]\s*[çc]ap|pipe\s*diameter|dp(?:\s*\([^)]+\))?)\s*[:=]?\s*(?:\d+\s*[\"”]\s*\()?\s*(\d{2,4}(?:[.,]\d{1,2})?)\s*mm"
@@ -55,39 +59,168 @@ def parse_kp_to_m(raw: str) -> float | None:
     m = KP_PATTERN.search(cleaned)
     if not m:
         return None
-    km = int(m.group(1))
+    km_tok = m.group(1)
+    km = int(km_tok)
     rem_str = m.group(2).replace(",", ".")
     try:
         rem = float(rem_str)
     except ValueError:
         return None
-    sign = -1.0 if km < 0 or cleaned.lstrip().startswith("-") else 1.0
+    sign = -1.0 if km_tok.startswith("-") else 1.0
     return sign * (abs(km) * 1000.0 + rem)
 
 
 def classify_feature_text(text: str) -> tuple[FeatureType, bool, bool] | None:
-    """Classify a CAD/PDF feature label into (feature_type, force_split, forbid_header)."""
+    """Classify a CAD/PDF feature label using word-boundary regexes to avoid substring false positives."""
     low = text.replace("İ", "i").replace("I", "ı").lower().replace("\u0307", "")
     low = re.sub(r"[_\-\u2010\u2011]+", " ", low).strip()
     if not low:
         return None
-    if any(k in low for k in ["pig", "launcher", "receiver", "pig istasyon"]):
+    if re.search(r"\b(?:pig|launcher|receiver|pig istasyon\w*)\b", low):
         return ("pig_station", True, False)
-    if any(k in low for k in ["vana", "valve", "mlv", "block valve", "hat vanas"]):
+    if re.search(r"\b(?:vana\w*|valve\w*|mlv|block valve|hat vanas\w*)\b", low):
         return ("valve_station", True, False)
-    if "hdd" in low or "yatay sondaj" in low or "directional" in low:
+    if re.search(r"\b(?:hdd|yatay sondaj|directional)\b", low):
         return ("hdd", False, True)
-    if any(k in low for k in ["demiryolu", "railway", "tren", "ddyol"]):
+    if re.search(r"\b(?:demiryol\w*|railway|tren|ddyol)\b", low):
         return ("railway", False, True)
-    if any(k in low for k in ["otoyol", "karayolu", "highway", "devlet yolu", "asfalt yol"]):
+    if re.search(r"\b(?:otoyol\w*|karayol\w*|highway|devlet yolu|asfalt yol)\b", low):
         return ("highway", False, True)
-    if any(k in low for k in ["sulu dere", "nehir", "akarsu", "ırmak", "çay", "stream", "river"]):
+    if re.search(r"\b(?:sulu dere|nehir|akarsu|ırmak|irmak|çay|cay|stream|river)\b", low):
         return ("wet_stream", False, True)
-    if any(k in low for k in ["kuru dere", "dere", "kanal", "canal", "channel", "bot-typ-pl-30", "bot‐typ‐pl‐30"]):
+    if re.search(r"\b(?:kuru dere|dere|kanal|canal|channel|bot typ pl 30)\b", low):
         return ("dry_stream", False, True)
-    if any(k in low for k in ["toprak_yol", "toprak yol", "road", "yol", "bot-typ-pl-20", "bot‐typ‐pl‐20"]):
+    if re.search(r"\b(?:toprak yol|road|yol|yolu|bot typ pl 20)\b", low):
         return ("road", False, True)
     return None
+
+
+@dataclass
+class OcrToken:
+    text: str
+    confidence: float
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+
+    @property
+    def cx(self) -> float:
+        return 0.5 * (self.x0 + self.x1)
+
+    @property
+    def cy(self) -> float:
+        return 0.5 * (self.y0 + self.y1)
+
+
+def extract_profile_from_tokens(
+    tokens: list[OcrToken],
+    filename: str,
+) -> tuple[list[ElevationPoint], list[LocationClassZone], list[WaterSourcePoint], list[SpecialFeature], float]:
+    """
+    Reconstruct horizontal Y-bands and X-column KP->Elevation alignments from 2D OCR/PDF tokens.
+    Falls back cleanly if no horizontal KP band exists.
+    """
+    if not tokens:
+        return ([], [], [], [], 0.0)
+
+    kp_tokens: list[tuple[OcrToken, float]] = []
+    for tok in tokens:
+        kp = parse_kp_to_m(tok.text)
+        if kp is not None:
+            kp_tokens.append((tok, kp))
+
+    if len(kp_tokens) < 3:
+        return ([], [], [], [], 0.0)
+
+    # Cluster KP tokens sharing a horizontal Y-band (within max(18 px, 1.5 * median height))
+    heights = sorted((t.y1 - t.y0) for t, _ in kp_tokens if t.y1 > t.y0)
+    tol_y = max(18.0, (heights[len(heights) // 2] * 1.8) if heights else 18.0)
+
+    kp_rows: list[list[tuple[OcrToken, float]]] = []
+    for item in sorted(kp_tokens, key=lambda pair: pair[0].cy):
+        placed = False
+        for row in kp_rows:
+            if abs(item[0].cy - row[0][0].cy) <= tol_y:
+                row.append(item)
+                placed = True
+                break
+        if not placed:
+            kp_rows.append([item])
+
+    best_kp_row = max(kp_rows, key=len)
+    if len(best_kp_row) < 3:
+        return ([], [], [], [], 0.0)
+    best_kp_row.sort(key=lambda pair: pair[0].cx)
+
+    # Determine characteristic X spacing to align numeric elevation rows above/below KP band
+    x_spans = [
+        best_kp_row[i + 1][0].cx - best_kp_row[i][0].cx
+        for i in range(len(best_kp_row) - 1)
+        if best_kp_row[i + 1][0].cx > best_kp_row[i][0].cx + 2.0
+    ]
+    tol_x = max(25.0, min(90.0, (sum(x_spans) / len(x_spans)) * 0.35)) if x_spans else 35.0
+    kp_band_y = sum(t.cy for t, _ in best_kp_row) / len(best_kp_row)
+
+    # Collect numeric elevation candidate tokens near profile table (exclude KP tokens themselves)
+    kp_tok_ids = {id(t) for t, _ in best_kp_row}
+    num_tokens: list[tuple[OcrToken, float]] = []
+    for tok in tokens:
+        if id(tok) in kp_tok_ids or "+" in tok.text:
+            continue
+        if abs(tok.cy - kp_band_y) <= tol_y * 0.7:
+            continue
+        val = parse_number(tok.text)
+        if val is not None and -100.0 <= val <= 3500.0:
+            num_tokens.append((tok, val))
+
+    # Cluster numeric rows in Y
+    elev_rows: list[list[tuple[OcrToken, float]]] = []
+    for item in sorted(num_tokens, key=lambda pair: pair[0].cy):
+        placed = False
+        for row in elev_rows:
+            if abs(item[0].cy - row[0][0].cy) <= tol_y:
+                row.append(item)
+                placed = True
+                break
+        if not placed:
+            elev_rows.append([item])
+
+    # Pair KP row columns with best-aligned elevation rows
+    points: list[ElevationPoint] = []
+    confs: list[float] = []
+    col_matches: dict[int, list[tuple[float, float, float]]] = {i: [] for i in range(len(best_kp_row))}
+    for row in elev_rows:
+        if len(row) < max(2, len(best_kp_row) // 3):
+            continue
+        row_y = sum(t.cy for t, _ in row) / len(row)
+        if abs(row_y - kp_band_y) > 350.0:
+            continue
+        for tok, val in row:
+            best_i = min(range(len(best_kp_row)), key=lambda i: abs(best_kp_row[i][0].cx - tok.cx))
+            if abs(best_kp_row[best_i][0].cx - tok.cx) <= tol_x:
+                col_matches[best_i].append((row_y, val, tok.confidence))
+
+    for i, (kp_tok, kp_val) in enumerate(best_kp_row):
+        vals = sorted(col_matches[i], key=lambda item: item[0])
+        if not vals:
+            continue
+        g_elev = vals[0][1]
+        p_elev = vals[1][1] if len(vals) > 1 and abs(vals[1][1] - g_elev) <= 15.0 else None
+        c_here = min(1.0, max(0.3, 0.5 * (kp_tok.confidence + vals[0][2])))
+        confs.append(c_here)
+        points.append(
+            ElevationPoint(
+                kp_m=round(kp_val, 2),
+                ground_elev_m=round(g_elev, 3),
+                pipe_elev_m=round(p_elev, 3) if p_elev is not None else None,
+                source_file=filename,
+                confidence=round(c_here, 3),
+            )
+        )
+
+    avg_conf = sum(confs) / len(confs) if confs else 0.0
+    return (points, [], [], [], round(avg_conf, 3))
 
 
 class SheetSummary(BaseModel):

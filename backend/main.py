@@ -33,6 +33,7 @@ from section_engine.exporters import (
     export_detailed_report_pdf_bytes,
     export_dxf_bytes,
     export_excel_bytes,
+    export_geojson_bytes,
     export_hydro_sessions_json_bytes,
     export_kmz_bytes,
     export_pdf_bytes,
@@ -419,6 +420,19 @@ def export_kmz(req: ExportRequest) -> Response:
         content=content,
         media_type="application/vnd.google-earth.kmz",
         headers={"Content-Disposition": 'attachment; filename="hidrostatik_test_guzergah.kmz"'},
+    )
+
+
+@app.post("/api/export/geojson")
+def export_geojson(req: ExportRequest) -> Response:
+    try:
+        content = export_geojson_bytes(req.profile, req.plan, req.crs_config)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return Response(
+        content=content,
+        media_type="application/geo+json",
+        headers={"Content-Disposition": 'attachment; filename="hidrostatik_test_guzergah.geojson"'},
     )
 
 

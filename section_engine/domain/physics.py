@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import math
 from typing import Final
 
@@ -25,6 +26,7 @@ PROBE_END_OFFSET_M: Final[float] = 1.0
 DEFAULT_WATER_DENSITY_15C: Final[float] = 999.1026
 
 
+@functools.lru_cache(maxsize=32)
 def water_density_kg_per_m3(temp_c: float = 15.0) -> float:
     """Return water density at atmospheric pressure for the given temperature (NGTL 5007 / 5.6)."""
     try:
@@ -157,70 +159,73 @@ def compute_probes(start_kp_m: float, end_kp_m: float) -> list[ProbeLocation]:
 def _resolve_wt_breakdown(
     profile: PipelineProfile, start_kp_m: float, end_kp_m: float
 ) -> list[WtBreakdownItem]:
-    segments = sorted(profile.wt_segments, key=lambda s: (s.start_kp_m, s.end_kp_m))
-    if not segments:
-        segments = [
-            WallThicknessSegment(
-                start_kp_m=start_kp_m,
-                end_kp_m=end_kp_m,
-                wall_thickness_mm=profile.default_wall_thickness_mm,
-                od_mm=profile.od_mm,
-                smys_mpa=profile.smys_mpa,
-                material_grade=profile.material_grade,
-            )
-        ]
+    if end_kp_m - start_kp_m <= 1e-6:
+        return []
 
-    items: list[WtBreakdownItem] = []
-    cursor = start_kp_m
-
-    for seg in segments:
-        if seg.end_kp_m <= start_kp_m + 1e-6 or seg.start_kp_m >= end_kp_m - 1e-6:
-            continue
-        ov_start = max(start_kp_m, seg.start_kp_m)
-        ov_end = min(end_kp_m, seg.end_kp_m)
-        if ov_start > cursor + 1e-3:
-            gap_len = ov_start - cursor
-            items.append(
-                _build_wt_item(
-                    cursor,
-                    ov_start,
-                    gap_len,
-                    profile.default_wall_thickness_mm,
-                    profile.od_mm,
-                    profile.smys_mpa,
-                    profile.material_grade,
-                )
-            )
-        seg_len = ov_end - max(cursor, ov_start)
-        if seg_len > 1e-3:
-            s_cur = max(cursor, ov_start)
-            items.append(
-                _build_wt_item(
-                    s_cur,
-                    ov_end,
-                    seg_len,
-                    seg.wall_thickness_mm,
-                    seg.od_mm or profile.od_mm,
-                    seg.smys_mpa or profile.smys_mpa,
-                    seg.material_grade or profile.material_grade,
-                )
-            )
-            cursor = ov_end
-
-    if cursor < end_kp_m - 1e-3:
-        items.append(
+    overlapping = [
+        seg
+        for seg in profile.wt_segments
+        if seg.end_kp_m > start_kp_m + 1e-6 and seg.start_kp_m < end_kp_m - 1e-6
+    ]
+    if not overlapping:
+        return [
             _build_wt_item(
-                cursor,
+                start_kp_m,
                 end_kp_m,
-                end_kp_m - cursor,
+                end_kp_m - start_kp_m,
                 profile.default_wall_thickness_mm,
                 profile.od_mm,
                 profile.smys_mpa,
                 profile.material_grade,
             )
-        )
+        ]
 
-    return items
+    # Partition into elementary intervals so overlapping WT segments pick the weakest SMYS cleanly
+    breaks: set[float] = {start_kp_m, end_kp_m}
+    for seg in overlapping:
+        breaks.add(max(start_kp_m, seg.start_kp_m))
+        breaks.add(min(end_kp_m, seg.end_kp_m))
+    pts = sorted(breaks)
+
+    raw_spans: list[tuple[float, float, float, float, float, str]] = []
+    for a, b in zip(pts, pts[1:]):
+        if b - a <= 1e-3:
+            continue
+        mid = 0.5 * (a + b)
+        covering = [s for s in overlapping if s.start_kp_m <= mid <= s.end_kp_m]
+        if covering:
+            chosen = min(
+                covering,
+                key=lambda s: smys_pressure_bar(
+                    s.od_mm or profile.od_mm,
+                    s.wall_thickness_mm,
+                    s.smys_mpa or profile.smys_mpa,
+                ),
+            )
+            spec = (
+                chosen.wall_thickness_mm,
+                chosen.od_mm or profile.od_mm,
+                chosen.smys_mpa or profile.smys_mpa,
+                chosen.material_grade or profile.material_grade,
+            )
+        else:
+            spec = (
+                profile.default_wall_thickness_mm,
+                profile.od_mm,
+                profile.smys_mpa,
+                profile.material_grade,
+            )
+
+        if raw_spans and raw_spans[-1][2:] == spec and abs(raw_spans[-1][1] - a) <= 1e-3:
+            pa, _, wt, od, smys, grade = raw_spans[-1]
+            raw_spans[-1] = (pa, b, wt, od, smys, grade)
+        else:
+            raw_spans.append((a, b, *spec))
+
+    return [
+        _build_wt_item(a, b, b - a, wt, od, smys, grade)
+        for a, b, wt, od, smys, grade in raw_spans
+    ]
 
 
 def _build_wt_item(
@@ -250,12 +255,54 @@ def _build_wt_item(
 def _governing_location_class(
     profile: PipelineProfile, start_kp_m: float, end_kp_m: float
 ) -> int:
-    governing = profile.default_location_class
+    overlapping: list[tuple[float, float, int]] = []
     for zone in profile.class_zones:
         if zone.end_kp_m > start_kp_m + 1e-6 and zone.start_kp_m < end_kp_m - 1e-6:
-            if zone.location_class > governing:
-                governing = zone.location_class
-    return governing
+            overlapping.append(
+                (max(start_kp_m, zone.start_kp_m), min(end_kp_m, zone.end_kp_m), zone.location_class)
+            )
+    if not overlapping:
+        return profile.default_location_class
+
+    max_explicit = max(z[2] for z in overlapping)
+    intervals = sorted((a, b) for a, b, _ in overlapping)
+    merged_cov = 0.0
+    cur_a, cur_b = intervals[0]
+    for a, b in intervals[1:]:
+        if a <= cur_b + 1e-3:
+            cur_b = max(cur_b, b)
+        else:
+            merged_cov += cur_b - cur_a
+            cur_a, cur_b = a, b
+    merged_cov += cur_b - cur_a
+
+    # Only fall back to default_location_class if there are uncovered gaps
+    if merged_cov < (end_kp_m - start_kp_m) - 1e-2:
+        return max(max_explicit, profile.default_location_class)
+    return max_explicit
+
+
+def _find_internal_extrema(
+    sliced: list[tuple[float, float]], prominence_m: float = 2.0
+) -> tuple[list[float], list[float]]:
+    """Detect intermediate local peaks (air vent candidates) and valleys (drain candidates)."""
+    if len(sliced) < 3:
+        return ([], [])
+    peaks: list[float] = []
+    valleys: list[float] = []
+    for idx in range(1, len(sliced) - 1):
+        kp, el = sliced[idx]
+        left_min = min(e for _, e in sliced[max(0, idx - 5) : idx])
+        right_min = min(e for _, e in sliced[idx + 1 : min(len(sliced), idx + 6)])
+        left_max = max(e for _, e in sliced[max(0, idx - 5) : idx])
+        right_max = max(e for _, e in sliced[idx + 1 : min(len(sliced), idx + 6)])
+        if el > sliced[idx - 1][1] and el >= sliced[idx + 1][1]:
+            if el - max(left_min, right_min) >= prominence_m:
+                peaks.append(round(kp, 2))
+        elif el < sliced[idx - 1][1] and el <= sliced[idx + 1][1]:
+            if min(left_max, right_max) - el >= prominence_m:
+                valleys.append(round(kp, 2))
+    return (peaks, valleys)
 
 
 def _nearest_water_source_name(profile: PipelineProfile, kp_m: float) -> str | None:
@@ -295,18 +342,48 @@ def evaluate_section(
     p_start_bar = p_min_bar + hydraulic_head_bar(max_elev - start_elev, policy.water_temp_c)
     p_end_bar = p_min_bar + hydraulic_head_bar(max_elev - end_elev, policy.water_temp_c)
 
-    # Conservative rule: weakest pipe segment (lowest 100% SMYS pressure) x lowest elevation (P_max)
+    # Conservative rule (default): weakest pipe segment x lowest elevation (P_max)
+    # Local SMYS mode (policy.local_smys_check=True): check P_local(kp) against local WT(kp)
     limiting_seg = min(wt_breakdown, key=lambda item: item.p_100_smys_bar)
     limiting_p_100 = limiting_seg.p_100_smys_bar
+    smys_factor = policy.smys_limit_pct / 100.0
     allowable_p_max_bar = max(
-        limiting_p_100 * (policy.smys_limit_pct / 100.0) - policy.pressure_margin_bar,
+        limiting_p_100 * smys_factor - policy.pressure_margin_bar,
         0.0,
     )
     smys_utilization_pct = (p_max_bar / limiting_p_100 * 100.0) if limiting_p_100 > 0 else 999.0
 
+    local_exceeded = False
+    if policy.local_smys_check and wt_breakdown:
+        max_local_util = 0.0
+        worst_local_seg = limiting_seg
+        worst_local_allow = allowable_p_max_bar
+        check_samples: list[tuple[float, float]] = list(sliced)
+        for seg in wt_breakdown:
+            for k_b in (seg.start_kp_m, seg.end_kp_m):
+                check_samples.append((k_b, interpolate_elevation(sorted_pts, k_b)))
+        for s_kp, s_el in check_samples:
+            p_loc = p_min_bar + hydraulic_head_bar(max_elev - s_el, policy.water_temp_c)
+            seg_here = next(
+                (seg for seg in wt_breakdown if seg.start_kp_m - 1e-3 <= s_kp <= seg.end_kp_m + 1e-3),
+                limiting_seg,
+            )
+            seg_allow = max(seg_here.p_100_smys_bar * smys_factor - policy.pressure_margin_bar, 0.0)
+            util = (p_loc / seg_here.p_100_smys_bar * 100.0) if seg_here.p_100_smys_bar > 0 else 999.0
+            if util > max_local_util:
+                max_local_util = util
+                worst_local_seg = seg_here
+                worst_local_allow = seg_allow
+            if p_loc > seg_allow + 1e-6:
+                local_exceeded = True
+        limiting_seg = worst_local_seg
+        limiting_p_100 = worst_local_seg.p_100_smys_bar
+        allowable_p_max_bar = worst_local_allow
+        smys_utilization_pct = max_local_util
+
     within_length = length_m <= policy.max_length_m + 1e-6
     within_volume = total_volume_m3 <= policy.max_volume_m3 + 1e-6
-    within_pressure = p_max_bar <= allowable_p_max_bar + 1e-6
+    within_pressure = (not local_exceeded) if policy.local_smys_check else (p_max_bar <= allowable_p_max_bar + 1e-6)
 
     reasons: list[str] = []
     if not within_length:
@@ -321,19 +398,46 @@ def evaluate_section(
         reasons.append(
             f"Pmax ({p_max_bar:.2f} bar), izin verilen %{policy.smys_limit_pct:.1f} SMYS - "
             f"{policy.pressure_margin_bar:.1f} bar marj limitini ({allowable_p_max_bar:.2f} bar) aşıyor "
-            f"(en ince et kalınlığı {limiting_seg.wall_thickness_mm:.2f} mm, kot {min_elev:.2f} m)."
+            f"(en ince/kritik et kalınlığı {limiting_seg.wall_thickness_mm:.2f} mm, kot {min_elev:.2f} m)."
+        )
+
+    # NGTL 5007 extended field engineering calculations
+    header_rating_bar = round(1.33 * p_max_bar, 2)
+    # Compressibility factor (1/K_water + elastic hoop compliance): K_w ~ 21,500 bar, E_steel = 2,070,000 bar
+    inv_k_water = 1.0 / 21500.0
+    total_vp = 0.0
+    for item in wt_breakdown:
+        hoop_comp = 0.91 * item.od_mm / (2_070_000.0 * max(item.wall_thickness_mm, 0.1))
+        total_vp += item.volume_m3 * (inv_k_water + hoop_comp)
+    alpha_water = max(0.5e-4, 1.50e-4 + 1.0e-5 * (policy.water_temp_c - 15.0))
+    net_thermal_coeff = max(alpha_water - 2.34e-5, 1.0e-5)
+    dp_dt_bar_per_c = (total_volume_m3 * net_thermal_coeff / total_vp) if total_vp > 1e-9 else 0.0
+    yield_vol_02 = round(0.002 * total_volume_m3, 3)
+    if end_elev >= start_elev + 1.0:
+        fill_direction = "Başlangıç → Bitiş (Yokuş Yukarı)"
+    elif start_elev >= end_elev + 1.0:
+        fill_direction = "Bitiş → Başlangıç (Yokuş Yukarı)"
+    else:
+        fill_direction = "Başlangıç → Bitiş (Yatay)"
+    air_vents, drains = _find_internal_extrema(sliced, prominence_m=2.0)
+
+    causes = list(reasons)
+    if not within_pressure and not policy.split_on_wt_change and len({round(i.wall_thickness_mm, 2) for i in wt_breakdown}) > 1:
+        causes.append(
+            "Çoklu et kalınlığı nedeniyle vadi basıncı ince et kalınlığına göre sınırlandı; 'Et Kalınlığı Değişiminde Böl' veya 'Yerel SMYS' denenebilir."
         )
 
     features_inside: list[str] = []
     is_pretest = False
+    feat_tol = max(5.0, policy.crossing_buffer_m + 5.0)
     for feat in profile.features:
         if feat.kp_end_m > start_kp_m + 1e-3 and feat.kp_start_m < end_kp_m - 1e-3:
             features_inside.append(f"{feat.name} ({format_kp(feat.kp_start_m)})")
             if (
                 (policy.isolate_crossings_as_pretest or feat.isolate_pretest)
                 and feat.feature_type not in {"pig_station", "valve_station"}
-                and start_kp_m >= feat.kp_start_m - 5.0
-                and end_kp_m <= feat.kp_end_m + 5.0
+                and start_kp_m >= feat.kp_start_m - feat_tol
+                and end_kp_m <= feat.kp_end_m + feat_tol
             ):
                 is_pretest = True
 
@@ -380,4 +484,12 @@ def evaluate_section(
         nearest_end_water_source=_nearest_water_source_name(profile, end_kp_m),
         is_pretest_crossing=is_pretest,
         features_inside=features_inside,
+        header_rating_bar=header_rating_bar,
+        vp_m3_per_bar=round(total_vp, 4),
+        dp_dt_bar_per_c=round(dp_dt_bar_per_c, 3),
+        yield_volume_02pct_m3=yield_vol_02,
+        fill_direction=fill_direction,
+        air_vent_kps=air_vents,
+        drain_kps=drains,
+        infeasibility_causes=causes,
     )

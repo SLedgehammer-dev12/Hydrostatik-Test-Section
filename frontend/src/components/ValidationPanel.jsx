@@ -244,6 +244,14 @@ export default function ValidationPanel({
               />
               <span>İnşaat sınıfı (Class 3/4) sınırlarında ayrı bölüm aç</span>
             </label>
+            <label className="toggle-item">
+              <input
+                type="checkbox"
+                checked={Boolean(policy.local_smys_check)}
+                onChange={(e) => updatePolicy('local_smys_check', e.target.checked)}
+              />
+              <span>Nokta bazlı yerel %SMYS kontrolü uygula (vadi basınçlarında lokal et kalınlığını esas al)</span>
+            </label>
           </div>
         </div>
       </div>

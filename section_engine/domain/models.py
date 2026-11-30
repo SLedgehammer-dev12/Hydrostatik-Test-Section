@@ -80,6 +80,14 @@ class LocationClassZone(BaseModel):
     location_class: int = Field(default=1, ge=1, le=4)
     confidence: float = 1.0
 
+    @field_validator("end_kp_m")
+    @classmethod
+    def check_order(cls, v: float, info) -> float:
+        start = info.data.get("start_kp_m")
+        if start is not None and v < start:
+            raise ValueError("end_kp_m must be >= start_kp_m")
+        return v
+
 
 class SpecialFeature(BaseModel):
     kp_start_m: float
@@ -91,6 +99,14 @@ class SpecialFeature(BaseModel):
     forbid_header: bool = True
     isolate_pretest: bool = False
     confidence: float = 1.0
+
+    @field_validator("kp_end_m")
+    @classmethod
+    def check_order(cls, v: float, info) -> float:
+        start = info.data.get("kp_start_m")
+        if start is not None and v < start:
+            raise ValueError("kp_end_m must be >= kp_start_m")
+        return v
 
 
 class WaterSourcePoint(BaseModel):
@@ -152,6 +168,8 @@ class SectioningPolicy(BaseModel):
     isolate_crossings_as_pretest: bool = False
     locked_split_kps: list[float] = Field(default_factory=list)
     water_source_preference_weight: float = Field(default=1.0, ge=0.0)
+    local_smys_check: bool = False
+    penalize_steep_headers: bool = True
 
 
 class WtBreakdownItem(BaseModel):
@@ -214,6 +232,14 @@ class TestSectionResult(BaseModel):
     nearest_end_water_source: str | None = None
     is_pretest_crossing: bool = False
     features_inside: list[str] = Field(default_factory=list)
+    header_rating_bar: float = 0.0
+    vp_m3_per_bar: float = 0.0
+    dp_dt_bar_per_c: float = 0.0
+    yield_volume_02pct_m3: float = 0.0
+    fill_direction: str = ""
+    air_vent_kps: list[float] = Field(default_factory=list)
+    drain_kps: list[float] = Field(default_factory=list)
+    infeasibility_causes: list[str] = Field(default_factory=list)
 
 
 class SectioningPlanResult(BaseModel):
@@ -228,3 +254,5 @@ class SectioningPlanResult(BaseModel):
     sections: list[TestSectionResult]
     warnings: list[str] = Field(default_factory=list)
     policy: SectioningPolicy
+    net_water_demand_m3: float = 0.0
+    cascade_reusable_m3: float = 0.0

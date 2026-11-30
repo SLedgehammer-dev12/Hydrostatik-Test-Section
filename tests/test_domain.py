@@ -393,3 +393,72 @@ def test_real_all_dwg_files_optimize_multiple_sections():
     assert plan.split_kps[-1] == pytest.approx(profile.max_kp_m, abs=0.01)
 
 
+def test_v110_local_smys_class_coverage_overlapping_wt_and_field_metrics():
+    # Valley with heavy wall (12.7 mm) at low elevation, ridge with thin wall (5.5 mm -> 112.3 bar < 118.2 bar valley Pmax)
+    pts = [
+        ElevationPoint(kp_m=0.0, ground_elev_m=300.0),
+        ElevationPoint(kp_m=2000.0, ground_elev_m=50.0),
+        ElevationPoint(kp_m=4000.0, ground_elev_m=280.0),
+    ]
+    prof = PipelineProfile(
+        project_name="Local SMYS & Class",
+        od_mm=406.4,
+        default_wall_thickness_mm=5.5,
+        smys_mpa=415.0,
+        design_pressure_bar=75.0,
+        default_location_class=3,
+        points=pts,
+        wt_segments=[
+            WallThicknessSegment(start_kp_m=0.0, end_kp_m=1500.0, wall_thickness_mm=5.5),
+            WallThicknessSegment(start_kp_m=1500.0, end_kp_m=2500.0, wall_thickness_mm=12.7),
+            # Overlapping thinner segment at 2200..4000 -> weakest (5.5) wins [2200, 2500]
+            WallThicknessSegment(start_kp_m=2200.0, end_kp_m=4000.0, wall_thickness_mm=5.5),
+        ],
+        class_zones=[LocationClassZone(start_kp_m=0.0, end_kp_m=4000.0, location_class=1)],
+    )
+    # Full explicit Class 1 coverage must use 1.25x despite default_location_class=3
+    sec_cons = evaluate_section(prof, 0.0, 4000.0, SectioningPolicy(local_smys_check=False))
+    assert sec_cons.governing_class == 1
+    assert sec_cons.min_test_factor == 1.25
+    assert sec_cons.header_rating_bar == pytest.approx(1.33 * sec_cons.p_max_bar, abs=0.05)
+    assert sec_cons.vp_m3_per_bar > 0.0
+    assert sec_cons.dp_dt_bar_per_c > 0.0
+    assert sec_cons.feasible is False
+    assert sec_cons.infeasibility_causes
+    assert any(w.end_kp_m == pytest.approx(2200.0, abs=0.1) and w.wall_thickness_mm == pytest.approx(12.7) for w in sec_cons.wt_breakdown)
+
+    # Without overlap into the valley floor, heavy wall covers the valley and local_smys_check passes!
+    prof_local = prof.model_copy(
+        update={
+            "wt_segments": [
+                WallThicknessSegment(start_kp_m=0.0, end_kp_m=1500.0, wall_thickness_mm=5.5),
+                WallThicknessSegment(start_kp_m=1500.0, end_kp_m=2500.0, wall_thickness_mm=12.7),
+                WallThicknessSegment(start_kp_m=2500.0, end_kp_m=4000.0, wall_thickness_mm=5.5),
+            ]
+        }
+    )
+    sec_loc = evaluate_section(prof_local, 0.0, 4000.0, SectioningPolicy(local_smys_check=True))
+    assert sec_loc.smys_utilization_pct < sec_cons.smys_utilization_pct
+    assert sec_loc.feasible is True
+
+    # Flat noisy 1,000-point profile must solve rapidly via prominence filter + O(1) DP
+    flat_pts = [
+        ElevationPoint(kp_m=float(i * 45), ground_elev_m=100.0 + (0.01 if i % 2 else 0.0))
+        for i in range(1000)
+    ]
+    flat_prof = PipelineProfile(
+        project_name="Flat 45km",
+        od_mm=406.4,
+        default_wall_thickness_mm=12.7,
+        smys_mpa=415.0,
+        design_pressure_bar=75.0,
+        points=flat_pts,
+    )
+    flat_plan = optimize_sections(flat_prof, SectioningPolicy())
+    assert flat_plan.feasible_all is True
+    assert flat_plan.section_count == 3
+    assert flat_plan.cascade_reusable_m3 > 0.0
+    assert flat_plan.net_water_demand_m3 < flat_plan.total_volume_m3
+
+
+

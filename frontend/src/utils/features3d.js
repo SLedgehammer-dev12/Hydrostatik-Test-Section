@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { FEATURE_LABELS, formatKp } from './formatters.js';
 
-function createLabelSprite(title, subtitle, accentHex, track) {
+export function createLabelSprite(title, subtitle, accentHex, track) {
   const canvas = document.createElement('canvas');
   canvas.width = 512;
   canvas.height = 128;
@@ -38,7 +38,9 @@ function createLabelSprite(title, subtitle, accentHex, track) {
   return sprite;
 }
 
-function createWaterTexture(track) {
+let _cachedWaterTex = null;
+function getSharedWaterTexture() {
+  if (_cachedWaterTex) return _cachedWaterTex;
   const canvas = document.createElement('canvas');
   canvas.width = 256;
   canvas.height = 256;
@@ -51,7 +53,6 @@ function createWaterTexture(track) {
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 256, 256);
 
-  // Flowing longitudinal stream ripples & foam streaks along Z
   for (let i = 0; i < 65; i++) {
     const x = ((i * 53) % 236) + 10;
     const y = (i * 89) % 256;
@@ -63,15 +64,16 @@ function createWaterTexture(track) {
     }
   }
 
-  const tex = track(new THREE.CanvasTexture(canvas));
+  const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(1, 5);
   tex.colorSpace = THREE.SRGBColorSpace;
+  _cachedWaterTex = tex;
   return tex;
 }
 
-function addCasingSleeve(group, spanW, pipePos, pipeRadius, colorHex, track) {
+function addCasingSleeve(group, spanW, pipePos, pipeRadius, colorHex, pipePitchRad, track) {
   const sleeveGeo = track(
     new THREE.CylinderGeometry(pipeRadius * 1.42, pipeRadius * 1.42, Math.max(spanW, 2.4), 16, 1, true)
   );
@@ -86,7 +88,7 @@ function addCasingSleeve(group, spanW, pipePos, pipeRadius, colorHex, track) {
     })
   );
   const sleeve = new THREE.Mesh(sleeveGeo, sleeveMat);
-  sleeve.rotation.z = Math.PI / 2;
+  sleeve.rotation.z = Math.PI / 2 - pipePitchRad;
   sleeve.position.copy(pipePos);
   group.add(sleeve);
 }
@@ -98,7 +100,7 @@ function addCasingSleeve(group, spanW, pipePos, pipeRadius, colorHex, track) {
  * - xray: full span -24 .. +24
  */
 function getSurfaceSpans(trenchMode, pipeRadius = 0.62, isTrueScale = false, isCurved = false) {
-  const outer = isTrueScale ? 18.0 : isCurved ? 16.0 : 24.0;
+  const outer = isTrueScale ? 18.0 : isCurved ? 13.5 : 24.0;
   const topBank = isTrueScale ? Math.max(pipeRadius + 1.15, 1.35) + 0.08 : 2.65;
   const cutEdge = isTrueScale ? 0.02 : 0.03;
   if (trenchMode === 'open_trench') {
@@ -156,6 +158,16 @@ export function buildFeature3D(
   const groundEl = interpolateElevAt(points, midKp, false);
   const gWorld = toWorld(midKp, groundEl);
   const pWorld = toPipeWorld(midKp);
+  const pWorldAhead = toPipeWorld(midKp + 5.0);
+  const pWorldBehind = toPipeWorld(midKp - 5.0);
+  const gWorldAhead = toWorld(midKp + 5.0, interpolateElevAt(points, midKp + 5.0, false));
+  const gWorldBehind = toWorld(midKp - 5.0, interpolateElevAt(points, midKp - 5.0, false));
+
+  const pipeHoriz = Math.max(Math.hypot(pWorldAhead.x - pWorldBehind.x, pWorldAhead.z - pWorldBehind.z), 1e-4);
+  const pipePitchRad = Math.atan2(pWorldAhead.y - pWorldBehind.y, pipeHoriz);
+  const groundHoriz = Math.max(Math.hypot(gWorldAhead.x - gWorldBehind.x, gWorldAhead.z - gWorldBehind.z), 1e-4);
+  const groundPitchRad = Math.atan2(gWorldAhead.y - gWorldBehind.y, groundHoriz);
+
   const tangent = getTangentAt ? getTangentAt(midKp) : { x: 1, z: 0 };
 
   group.position.set(gWorld.x, 0, gWorld.z);
@@ -166,7 +178,7 @@ export function buildFeature3D(
   const pPos = new THREE.Vector3(0, pWorld.y, 0);
 
   const rawSpan = Math.abs(feat.kp_end_m - feat.kp_start_m) * worldScale;
-  const crossingW = isTrueScale ? Math.min(Math.max(rawSpan, 4.0), 22.0) : Math.max(rawSpan, 2.6);
+  const crossingW = isTrueScale ? Math.min(Math.max(rawSpan, 4.0), 120.0) : Math.max(rawSpan, 2.6);
   const surfaceSpans = getSurfaceSpans(trenchMode, pipeRadius, isTrueScale, isCurved);
 
   const ftype = feat.feature_type || 'special_crossing';
@@ -176,7 +188,7 @@ export function buildFeature3D(
   if (ftype === 'wet_stream') {
     labelAccent = '#0ea5e9';
     const streamW = Math.max(crossingW, isTrueScale ? 6.0 : 4.8);
-    const waterTex = createWaterTexture(track);
+    const waterTex = getSharedWaterTexture();
     const pebbleMat = track(new THREE.MeshStandardMaterial({ color: 0x78716c, roughness: 0.94 }));
     const riprapMat = track(new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.88 }));
     const waterMat = track(
@@ -195,6 +207,9 @@ export function buildFeature3D(
     const rockMat = track(new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.9, flatShading: true }));
     const postMat = track(new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.45 }));
 
+    const boulderTransforms = [];
+    const dummy = new THREE.Object3D();
+
     surfaceSpans.forEach((span) => {
       addSurfaceBox(group, streamW + 1.8, 0.22, gPos.y + 0.02, gPos.x, span, pebbleMat, track, true);
       for (const xSign of [-1, 1]) {
@@ -209,16 +224,16 @@ export function buildFeature3D(
 
       for (let rz = Math.ceil(span.zMin + 1.2); rz <= span.zMax - 1.2; rz += 3.2) {
         for (const xSign of [-1, 1]) {
-          const boulder = new THREE.Mesh(rockGeo, rockMat);
           const jitter = ((Math.abs(rz * 17) % 5) - 2) * 0.12;
-          boulder.position.set(
+          dummy.position.set(
             gPos.x + xSign * (streamW * 0.52 + 0.35 + jitter),
             gPos.y + 0.32,
             rz
           );
-          boulder.scale.set(1.1, 0.72, 0.95);
-          boulder.rotation.set(rz * 0.3, rz * 0.7, 0);
-          group.add(boulder);
+          dummy.scale.set(1.1, 0.72, 0.95);
+          dummy.rotation.set(rz * 0.3, rz * 0.7, 0);
+          dummy.updateMatrix();
+          boulderTransforms.push(dummy.matrix.clone());
         }
       }
       for (const zPost of [-4.2, 4.2]) {
@@ -233,12 +248,20 @@ export function buildFeature3D(
       }
     });
 
-    // Concrete saddle ballast weights on the pipe inside the trench
+    if (boulderTransforms.length > 0) {
+      const boulderInst = new THREE.InstancedMesh(rockGeo, rockMat, boulderTransforms.length);
+      boulderTransforms.forEach((m, i) => boulderInst.setMatrixAt(i, m));
+      boulderInst.instanceMatrix.needsUpdate = true;
+      group.add(boulderInst);
+    }
+
+    // Concrete saddle ballast weights aligned to 3D pipe pitch inside the trench
     const saddleMat = track(new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.85 }));
     for (const dx of [-streamW * 0.3, 0, streamW * 0.3]) {
       const sGeo = track(new THREE.BoxGeometry(0.6, pipeRadius * 2.1, pipeRadius * 2.9));
       const saddle = new THREE.Mesh(sGeo, saddleMat);
-      saddle.position.set(pPos.x + dx, pPos.y + 0.08, 0);
+      saddle.position.set(pPos.x + dx, pPos.y + 0.08 + Math.sin(pipePitchRad) * dx, 0);
+      saddle.rotation.z = pipePitchRad;
       group.add(saddle);
     }
   } else if (ftype === 'dry_stream') {
@@ -309,7 +332,7 @@ export function buildFeature3D(
     });
 
     if (isHighway) {
-      addCasingSleeve(group, roadW + 1.2, pPos, pipeRadius, 0xf97316, track);
+      addCasingSleeve(group, roadW + 1.2, pPos, pipeRadius, 0xf97316, pipePitchRad, track);
     }
   } else if (ftype === 'railway') {
     labelAccent = '#dc2626';
@@ -319,13 +342,17 @@ export function buildFeature3D(
     const tieGeo = track(new THREE.BoxGeometry(2.1, 0.18, 0.36));
     const railMat = track(new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.78, roughness: 0.28 }));
 
+    const tieTransforms = [];
+    const dummyTie = new THREE.Object3D();
+
     surfaceSpans.forEach((span) => {
       addSurfaceBox(group, bedW, 0.32, gPos.y + 0.16, gPos.x, span, balMat, track);
       for (let z = -22; z <= 22; z += 1.8) {
         if (z >= span.zMin + 0.2 && z <= span.zMax - 0.2) {
-          const tie = new THREE.Mesh(tieGeo, tieMat);
-          tie.position.set(gPos.x, gPos.y + 0.36, z);
-          group.add(tie);
+          dummyTie.position.set(gPos.x, gPos.y + 0.36, z);
+          dummyTie.rotation.set(0, 0, groundPitchRad * 0.35);
+          dummyTie.updateMatrix();
+          tieTransforms.push(dummyTie.matrix.clone());
         }
       }
       for (const xOff of [-0.62, 0.62]) {
@@ -333,11 +360,18 @@ export function buildFeature3D(
       }
     });
 
-    addCasingSleeve(group, bedW + 1.0, pPos, pipeRadius, 0xef4444, track);
+    if (tieTransforms.length > 0) {
+      const tieInst = new THREE.InstancedMesh(tieGeo, tieMat, tieTransforms.length);
+      tieTransforms.forEach((m, i) => tieInst.setMatrixAt(i, m));
+      tieInst.instanceMatrix.needsUpdate = true;
+      group.add(tieInst);
+    }
+
+    addCasingSleeve(group, bedW + 1.0, pPos, pipeRadius, 0xef4444, pipePitchRad, track);
   } else if (ftype === 'hdd') {
     labelAccent = '#f59e0b';
     const hddW = Math.max(crossingW, 4.5);
-    addCasingSleeve(group, hddW, pPos, pipeRadius, 0xf59e0b, track);
+    addCasingSleeve(group, hddW, pPos, pipeRadius, 0xf59e0b, pipePitchRad, track);
 
     if (trenchMode !== 'open_trench') {
       const padMat = track(new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.5 }));

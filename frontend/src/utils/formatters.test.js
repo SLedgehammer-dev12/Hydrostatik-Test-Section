@@ -1,6 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatKp, fmtNum, parseKpInput } from './formatters.js';
+import { formatKp, fmtNum, parseKpInput, smysColorForPct } from './formatters.js';
+
+test('smysColorForPct maps NGTL 5007 hoop stress bands smoothly', () => {
+  const low = smysColorForPct(45);
+  const mid = smysColorForPct(85);
+  const warn = smysColorForPct(97);
+  const over = smysColorForPct(105);
+  assert.ok(low[2] > low[0]);   // blue-dominant below 70%
+  assert.ok(mid[1] > mid[0]);   // green at 85%
+  assert.ok(warn[0] > 0.8);     // amber/red near 97%
+  assert.ok(over[2] > 0.5);     // magenta above 100%
+});
 
 test('parseKpInput handles K+MMM, decimals, negatives, and raw meters', () => {
   assert.equal(parseKpInput('12+450'), 12450);

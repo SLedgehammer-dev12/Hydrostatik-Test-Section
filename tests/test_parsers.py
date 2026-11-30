@@ -362,4 +362,54 @@ def test_run_offline_ocr_cascade_falls_back_to_rapidocr(monkeypatch):
     assert '12"' in text
 
 
+def test_v110_parser_word_boundaries_2d_tokens_and_kml_kmz(tmp_path: pathlib.Path):
+    import zipfile
+    from section_engine.parsers import classify_feature_text, parse_kml_or_kmz_file, parse_kp_to_m
+    from section_engine.parsers.common import OcrToken, extract_profile_from_tokens
+
+    # Word-boundary & dashed KP regressions
+    assert parse_kp_to_m("- Vana 1+500") == pytest.approx(1500.0)
+    assert classify_feature_text("Derece 15 C") is None
+    assert classify_feature_text("Çayır Alanı") is None
+    assert classify_feature_text("İhale yoluyla alım") is None
+
+    # 2D Y-band / X-column OCR token alignment
+    tokens = [
+        OcrToken("0+000", 0.92, 100, 400, 140, 415),
+        OcrToken("0+500", 0.90, 300, 402, 340, 417),
+        OcrToken("1+000", 0.94, 500, 401, 540, 416),
+        OcrToken("100.5", 0.91, 102, 440, 138, 455),
+        OcrToken("118.2", 0.89, 302, 441, 338, 456),
+        OcrToken("105.0", 0.93, 502, 440, 538, 455),
+        OcrToken("99.0", 0.90, 102, 480, 138, 495),
+        OcrToken("116.7", 0.88, 302, 481, 338, 496),
+        OcrToken("103.5", 0.92, 502, 480, 538, 495),
+    ]
+    pts, _, _, _, conf = extract_profile_from_tokens(tokens, "ocr_sheet.png")
+    assert len(pts) == 3
+    assert pts[1].ground_elev_m == pytest.approx(118.2)
+    assert pts[1].pipe_elev_m == pytest.approx(116.7)
+    assert conf > 0.85
+
+    # KML and KMZ route import
+    kml_text = """<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2"><Document><Placemark><name>Güzergâh</name>
+<LineString><coordinates>33.0000,40.0000,1000 33.0100,40.0000,1050 33.0200,40.0000,1020</coordinates></LineString>
+</Placemark></Document></kml>"""
+    kml_path = tmp_path / "route.kml"
+    kml_path.write_text(kml_text, encoding="utf-8")
+    s_kml = parse_kml_or_kmz_file(kml_path)
+    assert len(s_kml.points) == 3
+    assert s_kml.points[0].kp_m == 0.0
+    assert s_kml.points[-1].kp_m > 1500.0
+    assert s_kml.points[1].ground_elev_m == pytest.approx(1050.0)
+
+    kmz_path = tmp_path / "route.kmz"
+    with zipfile.ZipFile(kmz_path, "w") as zf:
+        zf.writestr("doc.kml", kml_text)
+    s_kmz = parse_kml_or_kmz_file(kmz_path)
+    assert len(s_kmz.points) == 3
+
+
+
 

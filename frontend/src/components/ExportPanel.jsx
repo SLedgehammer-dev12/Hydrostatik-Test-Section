@@ -24,13 +24,19 @@ export default function ExportPanel({ profile, plan }) {
     crs_type: 'ITRF96_TM3',
     central_meridian: 33,
     utm_zone: 36,
+    swap_xy: false,
+    extrude_3d: false,
   });
   const [kmzPreview, setKmzPreview] = useState(null);
   const didAutoApplyRef = useRef(false);
+  const sourceSig = useMemo(
+    () => `${profile?.project_name || ''}::${(profile?.source_files || []).join('|')}`,
+    [profile?.project_name, profile?.source_files]
+  );
 
   useEffect(() => {
     didAutoApplyRef.current = false;
-  }, [profile?.project_name, profile?.source_files]);
+  }, [sourceSig]);
 
   useEffect(() => {
     let cancelled = false;
@@ -47,19 +53,20 @@ export default function ExportPanel({ profile, plan }) {
 
   useEffect(() => {
     if (!profile) return;
-    let cancelled = false;
+    const controller = new AbortController();
     fetch('/api/export/kmz-preview', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ profile, crs_config: crsConfig }),
+      signal: controller.signal,
     })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if (!cancelled && data) setKmzPreview(data);
+        if (data) setKmzPreview(data);
       })
       .catch(() => {});
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [profile, crsConfig]);
 
@@ -309,6 +316,25 @@ export default function ExportPanel({ profile, plan }) {
           </label>
         </div>
 
+        <div className="toggle-list" style={{ marginBottom: 10 }}>
+          <label className="toggle-item">
+            <input
+              type="checkbox"
+              checked={Boolean(crsConfig.swap_xy)}
+              onChange={(e) => setCrsConfig({ ...crsConfig, swap_xy: e.target.checked })}
+            />
+            <span>Easting/Northing (Y/X) eksenlerini yer değiştir</span>
+          </label>
+          <label className="toggle-item">
+            <input
+              type="checkbox"
+              checked={Boolean(crsConfig.extrude_3d)}
+              onChange={(e) => setCrsConfig({ ...crsConfig, extrude_3d: e.target.checked })}
+            />
+            <span>Google Earth&apos;te 3D yükseklik perdesi (absolute extrude) oluştur</span>
+          </label>
+        </div>
+
         {searchResults.length > 0 && (
           <div className="section-filter-bar" style={{ marginBottom: 10 }}>
             <span className="muted" style={{ fontSize: '0.78rem', fontWeight: 700, alignSelf: 'center' }}>
@@ -434,6 +460,21 @@ export default function ExportPanel({ profile, plan }) {
             <span>
               6 katmanlı KML/KMZ: Test bölümleri, ayırma noktaları, problar, geçişler, su kaynakları ve SOME kurpları
             </span>
+          </button>
+
+          <button
+            type="button"
+            className="export-card"
+            disabled={!!downloading || (kmzPreview !== null && !kmzPreview.has_utm_coords)}
+            onClick={() =>
+              triggerDownload('/api/export/geojson', 'hidrostatik_test_guzergah.geojson', 'geojson', {
+                crs_config: crsConfig,
+              })
+            }
+          >
+            <Globe size={28} />
+            <strong>GIS GeoJSON Çıktısı (.geojson)</strong>
+            <span>QGIS, ArcGIS ve web haritaları için WGS84 katmanlı RFC 7946 GeoJSON</span>
           </button>
 
           <button
