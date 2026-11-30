@@ -1,12 +1,13 @@
 {
   "name": "hydrostatik-test-section-ui",
   "private": true,
-  "version": "1.1.0",
+  "version": "1.2.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "node --test src/utils/formatters.test.js"
   },
   "dependencies": {
     "lucide-react": "^0.475.0",
