@@ -127,16 +127,20 @@ def detect_turkey_location_from_text(text: str) -> dict | None:
 
 def detect_coordinate_anomalies(easting_m: float, northing_m: float) -> dict:
     """Inspect projected coordinates for swapped X/Y axes or zone-prefixed Eastings."""
-    swapped_xy = easting_m > 3_000_000.0 and northing_m < 1_500_000.0
+    swapped_xy = (
+        3_000_000.0 < easting_m < 6_000_000.0
+        and (northing_m < 1_500_000.0 or northing_m >= 10_000_000.0)
+    )
     eff_e = northing_m if swapped_xy else easting_m
-    zone_prefixed = eff_e >= 10_000_000.0
+    zone_prefixed = False
     zone_prefix: int | None = None
     stripped_easting = eff_e
-    if zone_prefixed:
-        # e.g. 33500000 -> zone/DOM prefix 33, easting 500000
+    if eff_e >= 2_000_000.0:
+        # e.g. 33500000 -> zone/DOM prefix 33, easting 500000 (or single-digit TM3 prefix)
         prefix_val = int(eff_e // 1_000_000)
         rem = eff_e - prefix_val * 1_000_000
         if 100_000.0 <= rem <= 900_000.0 and 2 <= prefix_val <= 60:
+            zone_prefixed = True
             zone_prefix = prefix_val
             stripped_easting = rem
     return {
@@ -180,6 +184,7 @@ def tm_to_wgs84(
     central_meridian: int = 33,
     utm_zone: int = 36,
     swap_xy: bool = False,
+    strip_zone_prefix: bool = True,
 ) -> tuple[float, float]:
     """
     Inverse Transverse Mercator projection (Snyder / EPSG 7-2) converting
@@ -188,6 +193,12 @@ def tm_to_wgs84(
     """
     raw_e = float(northing_m) if swap_xy else float(easting_m)
     raw_n = float(easting_m) if swap_xy else float(northing_m)
+
+    if strip_zone_prefix and raw_e >= 2_000_000.0:
+        prefix_val = int(raw_e // 1_000_000)
+        rem = raw_e - prefix_val * 1_000_000
+        if 100_000.0 <= rem <= 900_000.0 and 2 <= prefix_val <= 60:
+            raw_e = rem
 
     is_ed50 = crs_type in ("ED50_TM3", "ED50_UTM6")
     is_utm6 = crs_type in ("WGS84_UTM6", "ED50_UTM6")

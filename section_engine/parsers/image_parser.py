@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import io
+import math
 import re
 import tempfile
 from pathlib import Path
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, ImageSequence
 
 from section_engine.domain.models import (
     ElevationPoint,
@@ -29,6 +30,9 @@ from .common import (
     parse_kp_to_m,
     parse_number,
 )
+
+MAX_OCR_IMAGE_PIXELS = 64_000_000
+MAX_TIFF_FRAMES = 100
 
 _RAPID_OCR_ENGINE = None
 
@@ -106,7 +110,14 @@ def _run_tokens_single_image(
     try:
         import pytesseract
 
-        data = pytesseract.image_to_data(pil_img, lang="tur+eng", output_type=pytesseract.Output.DICT)
+        try:
+            data = pytesseract.image_to_data(
+                pil_img, lang="tur+eng", timeout=20, output_type=pytesseract.Output.DICT
+            )
+        except Exception:
+            data = pytesseract.image_to_data(
+                pil_img, lang="eng", timeout=20, output_type=pytesseract.Output.DICT
+            )
         tokens = []
         n_items = len(data.get("text", []))
         for i in range(n_items):
@@ -148,82 +159,154 @@ def _dedupe_tokens(tokens: list[OcrToken]) -> list[OcrToken]:
     return kept
 
 
+def tokens_to_lines(tokens: list[OcrToken]) -> str:
+    """Group positioned OCR tokens into horizontal text lines preserving same-line structure."""
+    if not tokens:
+        return ""
+    ordered = sorted(tokens, key=lambda t: (t.cy, t.x0))
+    lines: list[list[OcrToken]] = []
+    line_ys: list[float] = []
+    for tok in ordered:
+        tok_h = max(abs(tok.y1 - tok.y0), 8.0)
+        tol = max(12.0, 0.65 * tok_h)
+        if lines and abs(tok.cy - line_ys[-1]) <= tol:
+            lines[-1].append(tok)
+            line_ys[-1] = sum(t.cy for t in lines[-1]) / len(lines[-1])
+        else:
+            lines.append([tok])
+            line_ys.append(tok.cy)
+    return "\n".join(
+        " ".join(t.text for t in sorted(line, key=lambda item: item.x0))
+        for line in lines
+    )
+
+
+def _prepare_rgb_frame(frame: Image.Image) -> Image.Image:
+    rgb_img = ImageOps.exif_transpose(frame).convert("RGB")
+    w, h = rgb_img.size
+    if w * h > MAX_OCR_IMAGE_PIXELS and w > 0 and h > 0:
+        scale = math.sqrt(MAX_OCR_IMAGE_PIXELS / float(w * h))
+        rgb_img = rgb_img.resize(
+            (max(1, int(w * scale)), max(1, int(h * scale))),
+            Image.Resampling.LANCZOS,
+        )
+    return ImageOps.autocontrast(rgb_img, cutoff=1)
+
+
+def _ocr_single_rgb_frame(rgb_img: Image.Image, tmp_dir: Path) -> tuple[list[OcrToken], str, str | None]:
+    w, h = rgb_img.size
+    if w <= 2400 and h <= 2400:
+        return _run_tokens_single_image(rgb_img, tmp_dir)
+
+    # Wide engineering drawing: slice into overlapping tiles so PP-OCR/Vision preserve small digits
+    tile_w, tile_h = 1600, 1400
+    step_x, step_y = 1360, 1180
+    all_tokens: list[OcrToken] = []
+    engine_used = "none"
+    last_warn: str | None = None
+
+    for y0 in range(0, h, step_y):
+        y1 = min(h, y0 + tile_h)
+        for x0 in range(0, w, step_x):
+            x1 = min(w, x0 + tile_w)
+            crop = rgb_img.crop((x0, y0, x1, y1))
+            toks, eng, warn = _run_tokens_single_image(
+                crop, tmp_dir, offset_x=float(x0), offset_y=float(y0)
+            )
+            if toks:
+                all_tokens.extend(toks)
+            if eng != "none":
+                engine_used = eng
+            elif warn and last_warn is None:
+                last_warn = warn
+            if x1 >= w:
+                break
+        if y1 >= h:
+            break
+
+    # Bottom profile band (bottom 40%): also run 90-degree clockwise pass for rotated vertical ticks
+    band_y0 = int(h * 0.60)
+    band_crop = rgb_img.crop((0, band_y0, w, h))
+    rot = band_crop.rotate(-90, expand=True)
+    rot_w, _rot_h = rot.size
+    rot_toks, eng_rot, _ = _run_tokens_single_image(rot, tmp_dir)
+    for t in rot_toks:
+        # Map rotated (90 deg CW: rx = bh - y, ry = x) coords back to original band image space
+        orig_x0 = t.y0
+        orig_x1 = t.y1
+        orig_y0 = band_y0 + (rot_w - t.x1)
+        orig_y1 = band_y0 + (rot_w - t.x0)
+        if parse_kp_to_m(t.text) is not None or parse_number(t.text) is not None:
+            all_tokens.append(
+                OcrToken(
+                    text=t.text,
+                    confidence=t.confidence,
+                    x0=min(orig_x0, orig_x1),
+                    y0=min(orig_y0, orig_y1),
+                    x1=max(orig_x0, orig_x1),
+                    y1=max(orig_y0, orig_y1),
+                )
+            )
+    if eng_rot != "none" and engine_used == "none":
+        engine_used = eng_rot
+
+    deduped = _dedupe_tokens(all_tokens)
+    return (deduped, engine_used, last_warn if not deduped else None)
+
+
 def run_offline_ocr_tokens(image_bytes: bytes) -> tuple[list[OcrToken], str, str | None]:
     """
     Run preprocessed, tiled (for wide A1/A0 engineering sheets) offline OCR
     returning positioned tokens with confidences and engine diagnostics.
     """
+    frames: list[Image.Image] = []
     try:
         with Image.open(io.BytesIO(image_bytes)) as raw_img:
-            rgb_img = ImageOps.exif_transpose(raw_img).convert("RGB")
-            rgb_img = ImageOps.autocontrast(rgb_img, cutoff=1)
+            for idx, frame in enumerate(ImageSequence.Iterator(raw_img)):
+                if idx >= MAX_TIFF_FRAMES:
+                    break
+                frames.append(_prepare_rgb_frame(frame))
     except Exception as exc:
         return ([], "none", f"Görsel çözümlenemedi: {exc}")
 
-    w, h = rgb_img.size
+    if not frames:
+        return ([], "none", "Görsel çerçevesi okunamadı.")
+
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
         tmp_dir = Path(tmpdir)
-        if w <= 2400 and h <= 2400:
-            return _run_tokens_single_image(rgb_img, tmp_dir)
+        if len(frames) == 1:
+            return _ocr_single_rgb_frame(frames[0], tmp_dir)
 
-        # Wide engineering drawing: slice into overlapping tiles so PP-OCR/Vision preserve small digits
-        tile_w, tile_h = 1600, 1400
-        step_x, step_y = 1360, 1180
-        all_tokens: list[OcrToken] = []
+        combined_tokens: list[OcrToken] = []
         engine_used = "none"
         last_warn: str | None = None
-
-        for y0 in range(0, h, step_y):
-            y1 = min(h, y0 + tile_h)
-            for x0 in range(0, w, step_x):
-                x1 = min(w, x0 + tile_w)
-                crop = rgb_img.crop((x0, y0, x1, y1))
-                toks, eng, warn = _run_tokens_single_image(crop, tmp_dir, offset_x=float(x0), offset_y=float(y0))
-                if toks:
-                    all_tokens.extend(toks)
-                if eng != "none":
-                    engine_used = eng
-                elif warn and last_warn is None:
-                    last_warn = warn
-                if x1 >= w:
-                    break
-            if y1 >= h:
-                break
-
-        # Bottom profile band (bottom 40%): also run 90-degree clockwise pass for rotated vertical ticks
-        band_y0 = int(h * 0.60)
-        band_crop = rgb_img.crop((0, band_y0, w, h))
-        rot = band_crop.rotate(-90, expand=True)
-        rot_w, rot_h = rot.size
-        rot_toks, eng_rot, _ = _run_tokens_single_image(rot, tmp_dir)
-        for t in rot_toks:
-            # Map rotated (cw 90deg) coords back to original band image space
-            orig_x0 = (rot_h - t.y1)
-            orig_x1 = (rot_h - t.y0)
-            orig_y0 = band_y0 + t.x0
-            orig_y1 = band_y0 + t.x1
-            if parse_kp_to_m(t.text) is not None or parse_number(t.text) is not None:
-                all_tokens.append(
-                    OcrToken(
-                        text=t.text,
-                        confidence=t.confidence,
-                        x0=min(orig_x0, orig_x1),
-                        y0=min(orig_y0, orig_y1),
-                        x1=max(orig_x0, orig_x1),
-                        y1=max(orig_y0, orig_y1),
+        y_offset = 0.0
+        for frame in frames:
+            toks, eng, warn = _ocr_single_rgb_frame(frame, tmp_dir)
+            if toks:
+                for t in toks:
+                    combined_tokens.append(
+                        OcrToken(
+                            text=t.text,
+                            confidence=t.confidence,
+                            x0=t.x0,
+                            y0=t.y0 + y_offset,
+                            x1=t.x1,
+                            y1=t.y1 + y_offset,
+                        )
                     )
-                )
-        if eng_rot != "none" and engine_used == "none":
-            engine_used = eng_rot
-
-        deduped = _dedupe_tokens(all_tokens)
-        return (deduped, engine_used, last_warn if not deduped else None)
+            if eng != "none":
+                engine_used = eng
+            elif warn and last_warn is None:
+                last_warn = warn
+            y_offset += float(frame.size[1]) + 40.0
+        return (combined_tokens, engine_used, last_warn if not combined_tokens else None)
 
 
 def run_offline_ocr_on_image_bytes(image_bytes: bytes) -> str:
-    """Run local offline OCR and return newline-joined recognized text lines."""
+    """Run local offline OCR and return line-grouped recognized text."""
     tokens, _, _ = run_offline_ocr_tokens(image_bytes)
-    return "\n".join(t.text for t in tokens)
+    return tokens_to_lines(tokens)
 
 
 _DEFAULT_OCR_TEXT_FN = run_offline_ocr_on_image_bytes
@@ -263,7 +346,7 @@ def parse_image_file(file_path: str | Path, original_name: str | None = None) ->
         ocr_text = run_offline_ocr_on_image_bytes(raw_bytes)
     else:
         tokens, _eng, ocr_warn = run_offline_ocr_tokens(raw_bytes)
-        ocr_text = "\n".join(t.text for t in tokens)
+        ocr_text = tokens_to_lines(tokens)
 
     points: list[ElevationPoint] = []
     warnings: list[str] = []

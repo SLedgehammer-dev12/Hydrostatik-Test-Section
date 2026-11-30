@@ -13,12 +13,15 @@ from pathlib import Path
 
 from section_engine.version import APP_NAME, APP_VERSION, GITHUB_REPO
 
-_ALLOWED_DOWNLOAD_PREFIXES = (
+_ALLOWED_INITIAL_PREFIXES = (
     f"https://github.com/{GITHUB_REPO}/releases/download/",
+)
+_ALLOWED_REDIRECT_PREFIXES = _ALLOWED_INITIAL_PREFIXES + (
     "https://objects.githubusercontent.com/",
-    "https://github.com/SLedgehammer-dev12/Hydrostatik-Test-Section/releases/download/",
     "https://release-assets.githubusercontent.com/",
 )
+_ALLOWED_INSTALLER_EXTS = {".dmg", ".exe"}
+MAX_UPDATE_BYTES = 500 * 1024 * 1024
 
 _SEMVER_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 
@@ -38,9 +41,11 @@ def parse_semver(version_str: str) -> tuple[int, int, int]:
 def detect_platform_asset(
     assets: list[dict],
     system: str | None = None,
+    machine: str | None = None,
 ) -> tuple[dict | None, dict | None]:
-    """Select the primary installer (.dmg or .exe) and matching .sha256.txt asset for the OS."""
+    """Select the primary installer (.dmg or .exe) and matching .sha256.txt asset for the OS and CPU architecture."""
     os_name = (system or platform.system()).lower()
+    arch = (machine or platform.machine()).lower()
     if os_name == "darwin":
         ext = ".dmg"
     elif os_name == "windows":
@@ -48,22 +53,65 @@ def detect_platform_asset(
     else:
         return (None, None)
 
-    main_asset = None
-    sha_asset = None
-    for asset in assets:
-        name = str(asset.get("name", ""))
-        low = name.lower()
-        if low.endswith(ext):
-            main_asset = asset
-        elif low.endswith(f"{ext}.sha256.txt"):
-            sha_asset = asset
+    main_candidates = [
+        asset for asset in assets if str(asset.get("name", "")).lower().endswith(ext)
+    ]
+    sha_candidates = [
+        asset
+        for asset in assets
+        if str(asset.get("name", "")).lower().endswith(f"{ext}.sha256.txt")
+    ]
+    if not main_candidates:
+        return (None, None)
+
+    main_asset: dict | None = None
+    if os_name == "darwin":
+        arm_tags = ("arm64", "aarch64", "apple-silicon")
+        x64_tags = ("x86_64", "amd64", "x64", "intel")
+        if arch in ("arm64", "aarch64"):
+            main_asset = next(
+                (a for a in main_candidates if any(t in str(a.get("name", "")).lower() for t in arm_tags)),
+                None,
+            ) or next(
+                (a for a in main_candidates if not any(t in str(a.get("name", "")).lower() for t in x64_tags)),
+                None,
+            )
+        elif arch in ("x86_64", "amd64", "x64"):
+            main_asset = next(
+                (a for a in main_candidates if any(t in str(a.get("name", "")).lower() for t in x64_tags)),
+                None,
+            ) or next(
+                (a for a in main_candidates if not any(t in str(a.get("name", "")).lower() for t in arm_tags)),
+                None,
+            )
+        else:
+            main_asset = main_candidates[0]
+    else:
+        win_x64_tags = ("x64", "amd64", "x86_64", "win64")
+        if arch in ("amd64", "x86_64", "x64", ""):
+            main_asset = next(
+                (a for a in main_candidates if any(t in str(a.get("name", "")).lower() for t in win_x64_tags)),
+                main_candidates[0],
+            )
+        else:
+            main_asset = main_candidates[0]
+
+    if main_asset is None:
+        return (None, None)
+
+    expected_sha_name = f"{str(main_asset.get('name', '')).lower()}.sha256.txt"
+    sha_asset = next(
+        (a for a in sha_candidates if str(a.get("name", "")).lower() == expected_sha_name),
+        sha_candidates[0] if len(sha_candidates) == 1 else None,
+    )
     return (main_asset, sha_asset)
 
 
-def _is_allowed_url(url: str) -> bool:
+def _is_allowed_url(url: str, *, allow_redirect_hosts: bool = False) -> bool:
     if not url or not url.startswith("https://"):
         return False
-    return any(url.startswith(prefix) for prefix in _ALLOWED_DOWNLOAD_PREFIXES)
+    prefixes = _ALLOWED_REDIRECT_PREFIXES if allow_redirect_hosts else _ALLOWED_INITIAL_PREFIXES
+    return any(url.startswith(prefix) for prefix in prefixes)
 
 
 def _urlopen(req: urllib.request.Request, timeout: float):
@@ -92,24 +140,50 @@ def check_for_updates(timeout_s: float = 8.0) -> dict:
         },
     )
     os_label = platform.system()
+    arch_label = platform.machine()
+    base_fallback = {
+        "current_version": APP_VERSION,
+        "latest_version": None,
+        "tag_name": None,
+        "update_available": False,
+        "release_url": f"https://github.com/{GITHUB_REPO}/releases",
+        "published_at": None,
+        "release_notes": "",
+        "platform": os_label,
+        "arch": arch_label,
+        "asset_name": None,
+        "asset_size": None,
+        "download_url": None,
+        "sha256_url": None,
+    }
     try:
         with _urlopen(req, timeout=timeout_s) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        if exc.code in (403, 429):
+            return {
+                **base_fallback,
+                "status": "rate_limited",
+                "message": (
+                    f"GitHub API istek sınırına ulaşıldı (HTTP {exc.code}); "
+                    "çevrimdışı çalışma kesintisiz devam ediyor."
+                ),
+            }
+        if exc.code == 404:
+            return {
+                **base_fallback,
+                "status": "no_release",
+                "message": "Henüz yayınlanmış bir sürüm bulunamadı (HTTP 404).",
+            }
+        return {
+            **base_fallback,
+            "status": "offline",
+            "message": f"Güncelleme sunucusuna bağlanılamadı (HTTP {exc.code}): {exc}",
+        }
     except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
         return {
+            **base_fallback,
             "status": "offline",
-            "current_version": APP_VERSION,
-            "latest_version": None,
-            "tag_name": None,
-            "update_available": False,
-            "release_url": f"https://github.com/{GITHUB_REPO}/releases",
-            "published_at": None,
-            "release_notes": "",
-            "platform": os_label,
-            "asset_name": None,
-            "asset_size": None,
-            "download_url": None,
-            "sha256_url": None,
             "message": f"Güncelleme sunucusuna bağlanılamadı (çevrimdışı çalışma devam ediyor): {exc}",
         }
 
@@ -137,6 +211,7 @@ def check_for_updates(timeout_s: float = 8.0) -> dict:
         "published_at": payload.get("published_at"),
         "release_notes": payload.get("body") or "",
         "platform": os_label,
+        "arch": arch_label,
         "asset_name": main_asset.get("name") if main_asset else None,
         "asset_size": main_asset.get("size") if main_asset else None,
         "download_url": main_asset.get("browser_download_url") if main_asset else None,
@@ -156,14 +231,16 @@ def download_and_verify_update(
     Download release asset strictly from GitHub allowlisted URLs, verify SHA256 fail-closed,
     and save into ~/Downloads/HydroSection-Updates.
     """
-    if not _is_allowed_url(download_url):
+    if not _is_allowed_url(download_url, allow_redirect_hosts=False):
         raise ValueError("İzin verilmeyen indirme adresi; yalnızca resmi GitHub Releases URL'leri desteklenir.")
-    if sha256_url and not _is_allowed_url(sha256_url):
+    if not sha256_url:
+        raise ValueError("SHA256 doğrulama adresi zorunludur; doğrulanmamış güncelleme indirilemez.")
+    if not _is_allowed_url(sha256_url, allow_redirect_hosts=False):
         raise ValueError("İzin verilmeyen SHA256 doğrulama adresi.")
 
     safe_name = Path(asset_name).name
-    if not safe_name or safe_name in (".", ".."):
-        raise ValueError("Geçersiz güncelleme dosya adı.")
+    if not safe_name or safe_name in (".", "..") or Path(safe_name).suffix.lower() not in _ALLOWED_INSTALLER_EXTS:
+        raise ValueError("Geçersiz güncelleme dosya adı; yalnızca .dmg veya .exe desteklenir.")
 
     target_dir = (dest_dir or updates_dir()).resolve()
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -171,20 +248,18 @@ def download_and_verify_update(
     if target_path.parent != target_dir:
         raise ValueError("Geçersiz hedef dosya yolu.")
 
-    expected_sha256: str | None = None
-    if sha256_url:
-        sha_req = urllib.request.Request(
-            sha256_url,
-            headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"},
-        )
-        with _urlopen(sha_req, timeout=20.0) as sresp:
-            if not _is_allowed_url(sresp.geturl()):
-                raise ValueError("Yönlendirilen SHA256 adresi güvenilir değil.")
-            raw_sha = sresp.read().decode("utf-8", errors="replace").strip()
-        tokens = raw_sha.split()
-        if not tokens or not re.fullmatch(r"[0-9a-fA-F]{64}", tokens[0]):
-            raise ValueError("SHA256 özet dosyası okunamadı.")
-        expected_sha256 = tokens[0].lower()
+    sha_req = urllib.request.Request(
+        sha256_url,
+        headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"},
+    )
+    with _urlopen(sha_req, timeout=20.0) as sresp:
+        if not _is_allowed_url(sresp.geturl(), allow_redirect_hosts=True):
+            raise ValueError("Yönlendirilen SHA256 adresi güvenilir değil.")
+        raw_sha = sresp.read(8192).decode("utf-8", errors="replace").strip()
+    tokens = raw_sha.split()
+    if not tokens or not re.fullmatch(r"[0-9a-fA-F]{64}", tokens[0]):
+        raise ValueError("SHA256 özet dosyası okunamadı.")
+    expected_sha256 = tokens[0].lower()
 
     req = urllib.request.Request(
         download_url,
@@ -192,22 +267,24 @@ def download_and_verify_update(
     )
     hasher = hashlib.sha256()
     bytes_written = 0
-    tmp_path = target_dir / f".{safe_name}.part"
+    tmp_path = target_dir / f".{safe_name}.{os.getpid()}.part"
     try:
         with _urlopen(req, timeout=timeout_s) as resp:
-            if not _is_allowed_url(resp.geturl()):
+            if not _is_allowed_url(resp.geturl(), allow_redirect_hosts=True):
                 raise ValueError("Yönlendirilen indirme adresi güvenilir değil.")
             with tmp_path.open("wb") as out_f:
                 while True:
                     chunk = resp.read(262144)
                     if not chunk:
                         break
+                    bytes_written += len(chunk)
+                    if bytes_written > MAX_UPDATE_BYTES:
+                        raise ValueError("Güncelleme paketi maksimum boyut sınırını (500 MB) aşıyor.")
                     out_f.write(chunk)
                     hasher.update(chunk)
-                    bytes_written += len(chunk)
 
         actual_sha256 = hasher.hexdigest().lower()
-        if expected_sha256 and actual_sha256 != expected_sha256:
+        if actual_sha256 != expected_sha256:
             tmp_path.unlink(missing_ok=True)
             raise ValueError(
                 f"SHA256 bütünlük doğrulaması başarısız! Beklenen: {expected_sha256[:16]}..., İndirilen: {actual_sha256[:16]}..."
@@ -223,7 +300,7 @@ def download_and_verify_update(
         "file_name": safe_name,
         "bytes": bytes_written,
         "sha256": actual_sha256,
-        "verified": expected_sha256 is not None,
+        "verified": True,
     }
 
 
@@ -233,6 +310,8 @@ def open_downloaded_update(file_path: str) -> dict:
     candidate = Path(file_path).resolve()
     if not candidate.is_file() or candidate.parent != base_dir:
         raise ValueError("Güncelleme dosyası bulunamadı veya güvenli klasör dışında.")
+    if candidate.suffix.lower() not in _ALLOWED_INSTALLER_EXTS:
+        raise ValueError("İzin verilmeyen kurulum dosya uzantısı; yalnızca .dmg veya .exe açılabilir.")
 
     sys_name = platform.system().lower()
     if sys_name == "darwin":

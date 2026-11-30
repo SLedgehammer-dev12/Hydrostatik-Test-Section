@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import re
 from pathlib import Path
 
 import openpyxl
@@ -16,8 +17,12 @@ from section_engine.domain.models import (
 from .common import ParsedSheet, classify_feature_text, parse_kp_to_m, parse_number
 
 
+def _norm_header(header: str) -> str:
+    return header.replace("İ", "i").replace("I", "ı").lower().strip()
+
+
 def _match_column(header: str) -> str | None:
-    h = header.lower().strip()
+    h = _norm_header(header)
     if any(k in h for k in ["kp", "km", "zincir", "mesafe", "chainage", "station"]):
         return "kp"
     if any(k in h for k in ["boru kot", "pipe elev", "boru_kot", "boru üst", "pipe_elev"]):
@@ -30,9 +35,37 @@ def _match_column(header: str) -> str | None:
         return "class"
     if any(k in h for k in ["özel", "ozel", "geçiş", "gecis", "feature", "yapı", "yapi", "istasyon"]):
         return "feature"
-    if any(k in h for k in ["su", "water", "kaynak"]):
+    if any(k in h for k in ["su kayna", "su_kayna", "water", "kaynak", "dere"]):
         return "water"
     return None
+
+
+def _read_text_with_fallbacks(path: Path) -> str:
+    raw_bytes = path.read_bytes()
+    for enc in ("utf-8-sig", "cp1254", "latin-1"):
+        try:
+            return raw_bytes.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw_bytes.decode("utf-8", errors="replace")
+
+
+def _detect_delimiter(sample: str) -> str:
+    if len(sample) > 10:
+        try:
+            dialect = csv.Sniffer().sniff(sample[:4096], delimiters=",;\t|")
+            return dialect.delimiter
+        except csv.Error:
+            pass
+    lines = [ln for ln in sample.splitlines()[:10] if ln.strip()]
+    best_delim = ","
+    best_score = 0
+    for delim in (";", "\t", ",", "|"):
+        counts = [ln.count(delim) for ln in lines]
+        if counts and min(counts) >= 1 and sum(counts) > best_score:
+            best_score = sum(counts)
+            best_delim = delim
+    return best_delim
 
 
 def _parse_rows(rows: list[list[object]], filename: str) -> ParsedSheet:
@@ -47,21 +80,27 @@ def _parse_rows(rows: list[list[object]], filename: str) -> ParsedSheet:
 
     header_idx = 0
     col_map: dict[str, int] = {}
+    kp_header_text = ""
     for idx, row in enumerate(rows[:15]):
         candidate: dict[str, int] = {}
+        kp_txt = ""
         for c_i, cell in enumerate(row):
             if cell is None:
                 continue
-            key = _match_column(str(cell))
+            raw_cell = str(cell)
+            key = _match_column(raw_cell)
             if key and key not in candidate:
                 candidate[key] = c_i
+                if key == "kp":
+                    kp_txt = raw_cell
         if "kp" in candidate and ("ground_elev" in candidate or "pipe_elev" in candidate):
             header_idx = idx
             col_map = candidate
+            kp_header_text = kp_txt
             break
 
     if not col_map:
-        # Positional fallback: col 0 = KP, col 1 = ground elev, optional col 2 = pipe elev, col 3 = wt
+        # Positional fallback: col 0 = KP, col 1 = ground elev, optional col 2 = pipe elev
         col_map = {"kp": 0, "ground_elev": 1}
         header_idx = -1
 
@@ -70,6 +109,7 @@ def _parse_rows(rows: list[list[object]], filename: str) -> ParsedSheet:
     class_rows: list[tuple[float, int]] = []
     features: list[SpecialFeature] = []
     water_sources: list[WaterSourcePoint] = []
+    saw_plus_kp = False
 
     for row in rows[header_idx + 1 :]:
         if not row or len(row) <= col_map["kp"]:
@@ -77,6 +117,8 @@ def _parse_rows(rows: list[list[object]], filename: str) -> ParsedSheet:
         raw_kp = str(row[col_map["kp"]] or "").strip()
         if not raw_kp:
             continue
+        if "+" in raw_kp:
+            saw_plus_kp = True
         kp_m = parse_kp_to_m(raw_kp)
         if kp_m is None:
             num_kp = parse_number(raw_kp)
@@ -136,6 +178,40 @@ def _parse_rows(rows: list[list[object]], filename: str) -> ParsedSheet:
             if wtext and wtext.lower() not in {"0", "hayır", "no", "yok", "-"}:
                 water_sources.append(WaterSourcePoint(kp_m=round(kp_m, 2), name=wtext[:50], has_road_access=True))
 
+    warnings: list[str] = []
+    norm_kp_hdr = _norm_header(kp_header_text)
+    is_km_header = (
+        "km" in norm_kp_hdr
+        and "kp" not in norm_kp_hdr
+        and "(m)" not in norm_kp_hdr
+    )
+    if (
+        is_km_header
+        and points
+        and not saw_plus_kp
+        and max(p.kp_m for p in points) < 500.0
+        and any(abs(p.kp_m - round(p.kp_m)) > 1e-4 or max(p.kp_m for p in points) <= 100.0 for p in points)
+    ):
+        points = [p.model_copy(update={"kp_m": round(p.kp_m * 1000.0, 3)}) for p in points]
+        wt_rows = [(kp * 1000.0, wt) for kp, wt in wt_rows]
+        class_rows = [(kp * 1000.0, cls) for kp, cls in class_rows]
+        features = [
+            f.model_copy(
+                update={
+                    "kp_start_m": round(f.kp_start_m * 1000.0, 2),
+                    "kp_end_m": round(f.kp_end_m * 1000.0, 2),
+                }
+            )
+            for f in features
+        ]
+        water_sources = [
+            w.model_copy(update={"kp_m": round(w.kp_m * 1000.0, 2)})
+            for w in water_sources
+        ]
+        warnings.append(
+            f"{filename}: '{kp_header_text.strip()}' sütunu kilometre (km) birimi olarak algılanıp metreye (×1000) çevrildi."
+        )
+
     points.sort(key=lambda p: p.kp_m)
     wt_segments: list[WallThicknessSegment] = []
     if points and wt_rows:
@@ -189,35 +265,110 @@ def _parse_rows(rows: list[list[object]], filename: str) -> ParsedSheet:
         class_zones=class_zones,
         features=features,
         water_sources=water_sources,
+        warnings=warnings,
         confidence=1.0 if points else 0.1,
     )
 
 
+def _combine_excel_sheets(sheets: list[ParsedSheet], filename: str) -> ParsedSheet:
+    valid = [s for s in sheets if s.points]
+    if not valid:
+        base = sheets[0] if sheets else ParsedSheet(
+            filename=filename, file_type="table", parser_mode="table_empty", confidence=0.0
+        )
+        msg = f"{filename}: Excel çalışma kitabında KP/Kot profil sütunları bulunamadı; dosyanın profil koordinat tablosu içerdiğinden emin olun."
+        if not any("KP/Kot" in w or "sütun" in w for w in base.warnings):
+            base = base.model_copy(update={"warnings": [*base.warnings, msg]})
+        return base
+    if len(valid) == 1:
+        return valid[0]
+    merged_pts: list[ElevationPoint] = []
+    merged_wt: list[WallThicknessSegment] = []
+    merged_cls: list[LocationClassZone] = []
+    merged_feats: list[SpecialFeature] = []
+    merged_waters: list[WaterSourcePoint] = []
+    merged_warns: list[str] = [
+        f"{filename}: Çalışma kitabındaki {len(valid)} sekmeden KP-kot verileri birleştirildi."
+    ]
+    for s in valid:
+        merged_pts.extend(s.points)
+        merged_wt.extend(s.wt_segments)
+        merged_cls.extend(s.class_zones)
+        merged_feats.extend(s.features)
+        merged_waters.extend(s.water_sources)
+        merged_warns.extend(s.warnings)
+    merged_pts.sort(key=lambda p: p.kp_m)
+    return ParsedSheet(
+        filename=filename,
+        file_type="table",
+        parser_mode="table_multisheet",
+        points=merged_pts,
+        wt_segments=merged_wt,
+        class_zones=merged_cls,
+        features=merged_feats,
+        water_sources=merged_waters,
+        warnings=list(dict.fromkeys(merged_warns)),
+        confidence=1.0,
+    )
+
+
+def _parse_delimited_text(raw: str, filename: str, ext: str) -> ParsedSheet:
+    if ext == ".tsv":
+        rows = list(csv.reader(raw.splitlines(), delimiter="\t"))
+        return _parse_rows(rows, filename)
+    if ext == ".csv":
+        delim = _detect_delimiter(raw)
+        rows = list(csv.reader(raw.splitlines(), delimiter=delim))
+        return _parse_rows(rows, filename)
+
+    # .txt / .ncn (NetCAD or whitespace/delimiter survey profile)
+    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    if not lines:
+        return _parse_rows([], filename)
+    sample = "\n".join(lines[:10])
+    if any(d in sample for d in (";", "\t", ",", "|")):
+        delim = _detect_delimiter(sample)
+        rows = list(csv.reader(lines, delimiter=delim))
+    else:
+        rows = [re.split(r"\s+", ln) for ln in lines]
+    return _parse_rows(rows, filename)
+
+
 def parse_table_file(file_path: str | Path, original_name: str | None = None) -> ParsedSheet:
-    """Parse .xlsx, .xls, or .csv profile tables."""
+    """Parse .xlsx, .xlsm, .xls, .csv, .tsv, .txt, or .ncn profile tables."""
     path = Path(file_path)
     filename = original_name or path.name
     ext = path.suffix.lower()
 
-    if ext == ".csv":
-        raw = path.read_text(encoding="utf-8-sig", errors="replace")
-        dialect = csv.Sniffer().sniff(raw[:4096], delimiters=",;\t|") if len(raw) > 10 else csv.excel
-        rows = list(csv.reader(raw.splitlines(), dialect))
-        return _parse_rows(rows, filename)
+    if ext in {".csv", ".tsv", ".txt", ".ncn"}:
+        raw = _read_text_with_fallbacks(path)
+        return _parse_delimited_text(raw, filename, ext)
 
-    if ext == ".xlsx":
-        wb = openpyxl.load_workbook(path, data_only=True, read_only=True)
-        ws = wb.active
-        rows = [list(r) for r in ws.iter_rows(values_only=True)]
-        wb.close()
-        return _parse_rows(rows, filename)
+    if ext in {".xlsx", ".xlsm"}:
+        try:
+            wb = openpyxl.load_workbook(path, data_only=True, read_only=True)
+        except Exception as exc:
+            raise ValueError(f"Excel dosyası açılamadı ({filename}): {exc}") from exc
+        try:
+            parsed_sheets = [
+                _parse_rows([list(r) for r in ws.iter_rows(values_only=True)], filename)
+                for ws in wb.worksheets
+            ]
+        finally:
+            wb.close()
+        return _combine_excel_sheets(parsed_sheets, filename)
 
     if ext == ".xls":
         import xlrd
 
-        book = xlrd.open_workbook(str(path))
-        sheet = book.sheet_by_index(0)
-        rows = [sheet.row_values(r) for r in range(sheet.nrows)]
-        return _parse_rows(rows, filename)
+        try:
+            book = xlrd.open_workbook(str(path))
+        except Exception as exc:
+            raise ValueError(f"XLS dosyası açılamadı ({filename}): {exc}") from exc
+        parsed_sheets = [
+            _parse_rows([sheet.row_values(r) for r in range(sheet.nrows)], filename)
+            for sheet in book.sheets()
+        ]
+        return _combine_excel_sheets(parsed_sheets, filename)
 
     raise ValueError(f"Desteklenmeyen tablo uzantısı: {ext}")

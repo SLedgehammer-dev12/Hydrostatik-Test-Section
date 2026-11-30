@@ -56,8 +56,9 @@ def _interpolate_elev_pts(sorted_pts: list[ElevationPoint], kp_m: float) -> floa
     return e0 + frac * (e1 - e0)
 
 
-def _interpolate_elev(profile: PipelineProfile, kp_m: float) -> float:
-    return _interpolate_elev_pts(sorted(profile.points, key=lambda p: p.kp_m), kp_m)
+def _safe_cdata(html_str: str) -> str:
+    """Prevent premature CDATA termination if user text contains ']]>'."""
+    return html_str.replace("]]>", "]]]]><![CDATA[>")
 
 
 @functools.lru_cache(maxsize=1)
@@ -333,7 +334,7 @@ def export_kmz_bytes(
         parts.append(
             "<Placemark>"
             f"<name>{escape(sec.label)} ({escape(sec.start_kp_formatted)}–{escape(sec.end_kp_formatted)})</name>"
-            f"<description><![CDATA[{desc}]]></description>"
+            f"<description><![CDATA[{_safe_cdata(desc)}]]></description>"
             f"{ext}"
             f"<styleUrl>#{style_id}</styleUrl>"
             f"<LineString>{extrude_tag}<tessellate>1</tessellate><altitudeMode>{alt_mode}</altitudeMode>"

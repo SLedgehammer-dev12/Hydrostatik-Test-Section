@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from bisect import bisect_right
 import math
 from dataclasses import dataclass
 from typing import Callable
@@ -128,6 +129,30 @@ def build_utm_evaluator(
             )
         )
 
+    is_monotonic = all(
+        nodes[idx].to_kp <= nodes[idx].tf_kp
+        and (idx == 0 or nodes[idx - 1].to_kp <= nodes[idx].to_kp)
+        for idx in range(len(nodes))
+    )
+    to_kps = [nd.to_kp for nd in nodes] if is_monotonic else []
+    center_kps = [nd.kp_center for nd in nodes] if is_monotonic else []
+
+    def _eval_node(nd: _CurveNode, kp: float) -> tuple[float, float]:
+        if nd.center is not None and nd.tf_kp > nd.to_kp + 1e-4:
+            frac = (kp - nd.to_kp) / (nd.tf_kp - nd.to_kp)
+            ang = nd.start_angle + frac * nd.sweep_angle
+            return (
+                nd.center[0] + nd.radius * math.cos(ang),
+                nd.center[1] + nd.radius * math.sin(ang),
+            )
+        if nd.tf_kp > nd.to_kp + 1e-4:
+            frac = (kp - nd.to_kp) / (nd.tf_kp - nd.to_kp)
+            return (
+                nd.pt_start[0] + frac * (nd.pt_end[0] - nd.pt_start[0]),
+                nd.pt_start[1] + frac * (nd.pt_end[1] - nd.pt_start[1]),
+            )
+        return nd.pt_start
+
     def eval_xy(kp: float) -> tuple[float, float]:
         if kp <= nodes[0].to_kp:
             ux, uy = _norm2(
@@ -145,22 +170,33 @@ def build_utm_evaluator(
             dk = kp - nodes[-1].tf_kp
             return (nodes[-1].pt_end[0] + ux * dk, nodes[-1].pt_end[1] + uy * dk)
 
+        if is_monotonic:
+            pos = max(0, min(len(nodes) - 1, bisect_right(to_kps, kp) - 1))
+            nd = nodes[pos]
+            if nd.to_kp <= kp <= nd.tf_kp:
+                return _eval_node(nd, kp)
+            if pos + 1 < len(nodes):
+                nxt = nodes[pos + 1]
+                if nd.tf_kp <= kp <= nxt.to_kp:
+                    span = max(nxt.to_kp - nd.tf_kp, 1e-6)
+                    frac = (kp - nd.tf_kp) / span
+                    return (
+                        nd.pt_end[0] + frac * (nxt.pt_start[0] - nd.pt_end[0]),
+                        nd.pt_end[1] + frac * (nxt.pt_start[1] - nd.pt_end[1]),
+                    )
+            c_pos = max(0, min(len(nodes) - 2, bisect_right(center_kps, kp) - 1))
+            a_nd, b_nd = nodes[c_pos], nodes[c_pos + 1]
+            if a_nd.kp_center <= kp <= b_nd.kp_center:
+                span = max(b_nd.kp_center - a_nd.kp_center, 1e-6)
+                frac = (kp - a_nd.kp_center) / span
+                return (
+                    a_nd.pt_end[0] + frac * (b_nd.pt_start[0] - a_nd.pt_end[0]),
+                    a_nd.pt_end[1] + frac * (b_nd.pt_start[1] - a_nd.pt_end[1]),
+                )
+
         for idx, nd in enumerate(nodes):
             if nd.to_kp <= kp <= nd.tf_kp:
-                if nd.center is not None and nd.tf_kp > nd.to_kp + 1e-4:
-                    frac = (kp - nd.to_kp) / (nd.tf_kp - nd.to_kp)
-                    ang = nd.start_angle + frac * nd.sweep_angle
-                    return (
-                        nd.center[0] + nd.radius * math.cos(ang),
-                        nd.center[1] + nd.radius * math.sin(ang),
-                    )
-                if nd.tf_kp > nd.to_kp + 1e-4:
-                    frac = (kp - nd.to_kp) / (nd.tf_kp - nd.to_kp)
-                    return (
-                        nd.pt_start[0] + frac * (nd.pt_end[0] - nd.pt_start[0]),
-                        nd.pt_start[1] + frac * (nd.pt_end[1] - nd.pt_start[1]),
-                    )
-                return nd.pt_start
+                return _eval_node(nd, kp)
 
             if idx < len(nodes) - 1:
                 nxt = nodes[idx + 1]
@@ -221,12 +257,10 @@ def populate_3d_alignment(
                     return (pxs[0], pzs[0])
                 if k >= pkps[-1]:
                     return (pxs[-1], pzs[-1])
-                for idx in range(len(pkps) - 1):
-                    if pkps[idx] <= k <= pkps[idx + 1]:
-                        sp = max(pkps[idx + 1] - pkps[idx], 1e-6)
-                        fr = (k - pkps[idx]) / sp
-                        return (pxs[idx] + fr * (pxs[idx + 1] - pxs[idx]), pzs[idx] + fr * (pzs[idx + 1] - pzs[idx]))
-                return (pxs[-1], pzs[-1])
+                idx = max(0, min(len(pkps) - 2, bisect_right(pkps, k) - 1))
+                sp = max(pkps[idx + 1] - pkps[idx], 1e-6)
+                fr = (k - pkps[idx]) / sp
+                return (pxs[idx] + fr * (pxs[idx + 1] - pxs[idx]), pzs[idx] + fr * (pzs[idx + 1] - pzs[idx]))
 
             out = []
             for p in ordered_pts:

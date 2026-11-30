@@ -52,6 +52,50 @@ def hydraulic_head_bar(delta_h_m: float, temp_c: float = 15.0) -> float:
     return rho * float(delta_h_m) * GRAVITY_M_PER_S2 / PRESSURE_CONVERSION_PASCAL_TO_BAR
 
 
+@functools.lru_cache(maxsize=256)
+def water_ab_coefficients(temp_c: float = 15.0, pressure_bar: float = 100.0) -> tuple[float, float]:
+    """Return NGTL 5007 Section 5.5 / 13 / 15.2 water compressibility A (1e-6/bar) and net thermal diff B (1e-6/°C)."""
+    t = float(temp_c)
+    p = max(1.0, float(pressure_bar))
+    try:
+        from CoolProp.CoolProp import PropsSI
+
+        t_k = 273.15 + t
+        p_pa = p * PRESSURE_CONVERSION_PASCAL_TO_BAR
+        kappa_t_pa = float(PropsSI("ISOTHERMAL_COMPRESSIBILITY", "T", t_k, "P", p_pa, "Water"))
+        beta_k = float(PropsSI("ISOBARIC_EXPANSION_COEFFICIENT", "T", t_k, "P", p_pa, "Water"))
+        a_coeff = max(20.0, kappa_t_pa * 1e11)
+        b_coeff = max(10.0, (beta_k - 3.0 * 1.11e-5) * 1e6)
+        return (round(a_coeff, 4), round(b_coeff, 4))
+    except Exception:
+        # Smooth analytical fallback calibrated to IAPWS-95 near 0-40 °C, 1-150 bar
+        a_coeff = max(35.0, 47.2 - 0.015 * p - 0.11 * (t - 15.0))
+        alpha_w = max(0.45e-4, 1.50e-4 + 1.05e-5 * (t - 15.0) + 1.4e-7 * p)
+        b_coeff = max(10.0, (alpha_w - 3.33e-5) * 1e6)
+        return (round(a_coeff, 4), round(b_coeff, 4))
+
+
+def generate_ab_table(
+    temp_min_c: int = 5,
+    temp_max_c: int = 30,
+    pressures_bar: tuple[int, ...] = (50, 75, 100, 125, 150),
+) -> list[dict[str, float]]:
+    """Generate NGTL 5007 Section 5.5 reference A & B coefficient grid across temperature and pressure."""
+    rows: list[dict[str, float]] = []
+    for t in range(int(temp_min_c), int(temp_max_c) + 1):
+        for p in pressures_bar:
+            a_val, b_val = water_ab_coefficients(float(t), float(p))
+            rows.append(
+                {
+                    "temp_c": float(t),
+                    "pressure_bar": float(p),
+                    "a_1e6_per_bar": a_val,
+                    "b_1e6_per_c": b_val,
+                }
+            )
+    return rows
+
+
 def smys_pressure_bar(od_mm: float, wt_mm: float, smys_mpa: float) -> float:
     """Barlow 100% SMYS internal pressure in bar: (2 * SMYS[MPa] * t / D) * 10."""
     return (2.0 * float(smys_mpa) * float(wt_mm) / float(od_mm)) * 10.0
@@ -331,6 +375,18 @@ def evaluate_section(
     max_kp, max_elev = max(sliced, key=lambda pair: pair[1])
 
     wt_breakdown = _resolve_wt_breakdown(profile, start_kp_m, end_kp_m)
+    if not wt_breakdown:
+        wt_breakdown = [
+            _build_wt_item(
+                start_kp_m,
+                end_kp_m,
+                0.0,
+                profile.default_wall_thickness_mm,
+                profile.od_mm,
+                profile.smys_mpa,
+                profile.material_grade,
+            )
+        ]
     total_volume_m3 = sum(item.volume_m3 for item in wt_breakdown)
 
     governing_class = _governing_location_class(profile, start_kp_m, end_kp_m)
@@ -364,9 +420,13 @@ def evaluate_section(
                 check_samples.append((k_b, interpolate_elevation(sorted_pts, k_b)))
         for s_kp, s_el in check_samples:
             p_loc = p_min_bar + hydraulic_head_bar(max_elev - s_el, policy.water_temp_c)
-            seg_here = next(
-                (seg for seg in wt_breakdown if seg.start_kp_m - 1e-3 <= s_kp <= seg.end_kp_m + 1e-3),
-                limiting_seg,
+            covering_segs = [
+                seg for seg in wt_breakdown if seg.start_kp_m - 1e-3 <= s_kp <= seg.end_kp_m + 1e-3
+            ]
+            seg_here = (
+                min(covering_segs, key=lambda seg: seg.p_100_smys_bar)
+                if covering_segs
+                else limiting_seg
             )
             seg_allow = max(seg_here.p_100_smys_bar * smys_factor - policy.pressure_margin_bar, 0.0)
             util = (p_loc / seg_here.p_100_smys_bar * 100.0) if seg_here.p_100_smys_bar > 0 else 999.0
@@ -401,17 +461,20 @@ def evaluate_section(
             f"(en ince/kritik et kalınlığı {limiting_seg.wall_thickness_mm:.2f} mm, kot {min_elev:.2f} m)."
         )
 
-    # NGTL 5007 extended field engineering calculations
+    # NGTL 5007 Sections 6, 13 & 15.2 extended field engineering calculations
     header_rating_bar = round(1.33 * p_max_bar, 2)
-    # Compressibility factor (1/K_water + elastic hoop compliance): K_w ~ 21,500 bar, E_steel = 2,070,000 bar
-    inv_k_water = 1.0 / 21500.0
+    p_avg = 0.5 * (p_min_bar + p_max_bar)
+    a_coeff, b_coeff = water_ab_coefficients(policy.water_temp_c, p_avg)
+    welded_k = 1.02
     total_vp = 0.0
+    weighted_pipe_term = 0.0
     for item in wt_breakdown:
-        hoop_comp = 0.91 * item.od_mm / (2_070_000.0 * max(item.wall_thickness_mm, 0.1))
-        total_vp += item.volume_m3 * (inv_k_water + hoop_comp)
-    alpha_water = max(0.5e-4, 1.50e-4 + 1.0e-5 * (policy.water_temp_c - 15.0))
-    net_thermal_coeff = max(alpha_water - 2.34e-5, 1.0e-5)
-    dp_dt_bar_per_c = (total_volume_m3 * net_thermal_coeff / total_vp) if total_vp > 1e-9 else 0.0
+        r_i = max((item.od_mm - 2.0 * item.wall_thickness_mm) * 0.5, 1.0)
+        pipe_term = 0.884 * r_i / max(item.wall_thickness_mm, 0.1)
+        total_vp += ((pipe_term + a_coeff) * 1e-6) * item.volume_m3 * welded_k
+        weighted_pipe_term += pipe_term * item.volume_m3
+    avg_pipe_term = (weighted_pipe_term / total_volume_m3) if total_volume_m3 > 1e-9 else 0.0
+    dp_dt_bar_per_c = b_coeff / max(avg_pipe_term + a_coeff, 1e-6)
     yield_vol_02 = round(0.002 * total_volume_m3, 3)
     if end_elev >= start_elev + 1.0:
         fill_direction = "Başlangıç → Bitiş (Yokuş Yukarı)"
@@ -430,16 +493,27 @@ def evaluate_section(
     features_inside: list[str] = []
     is_pretest = False
     feat_tol = max(5.0, policy.crossing_buffer_m + 5.0)
+    pretest_spans: list[tuple[float, float]] = []
     for feat in profile.features:
         if feat.kp_end_m > start_kp_m + 1e-3 and feat.kp_start_m < end_kp_m - 1e-3:
             features_inside.append(f"{feat.name} ({format_kp(feat.kp_start_m)})")
             if (
                 (policy.isolate_crossings_as_pretest or feat.isolate_pretest)
                 and feat.feature_type not in {"pig_station", "valve_station"}
-                and start_kp_m >= feat.kp_start_m - feat_tol
-                and end_kp_m <= feat.kp_end_m + feat_tol
             ):
-                is_pretest = True
+                pretest_spans.append((feat.kp_start_m - feat_tol, feat.kp_end_m + feat_tol))
+    if pretest_spans:
+        pretest_spans.sort()
+        merged_pretest: list[tuple[float, float]] = [pretest_spans[0]]
+        for p_lo, p_hi in pretest_spans[1:]:
+            prev_lo, prev_hi = merged_pretest[-1]
+            if p_lo <= prev_hi + 1e-3:
+                merged_pretest[-1] = (prev_lo, max(prev_hi, p_hi))
+            else:
+                merged_pretest.append((p_lo, p_hi))
+        is_pretest = any(
+            lo <= start_kp_m + 1e-3 and end_kp_m <= hi + 1e-3 for lo, hi in merged_pretest
+        )
 
     label = f"Bölüm {section_no}" + (" (Ön Test)" if is_pretest else "")
     probes = compute_probes(start_kp_m, end_kp_m)

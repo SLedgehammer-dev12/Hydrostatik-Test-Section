@@ -41,7 +41,9 @@ def export_hydro_sessions_json_bytes(
                 "length_m": sec.length_m,
                 "design_pressure_bar": sec.design_pressure_bar,
                 "smys_mpa": sec.limiting_smys_mpa,
-                "material_grade": profile.material_grade,
+                "material_grade": (
+                    sec.wt_breakdown[0].material_grade if sec.wt_breakdown else profile.material_grade
+                ),
                 "location_class": sec.governing_class,
                 "highest_elevation_m": sec.max_elevation_m,
                 "lowest_elevation_m": sec.min_elevation_m,
@@ -65,10 +67,31 @@ def export_hydro_sessions_json_bytes(
                     "p_max_bar": sec.p_max_bar,
                     "p_start_bar": sec.p_start_bar,
                     "p_end_bar": sec.p_end_bar,
+                    "allowable_p_max_bar": sec.allowable_p_max_bar,
+                    "header_rating_bar": sec.header_rating_bar,
+                    "vp_m3_per_bar": sec.vp_m3_per_bar,
+                    "dp_dt_bar_per_c": sec.dp_dt_bar_per_c,
+                    "yield_volume_02pct_m3": sec.yield_volume_02pct_m3,
+                    "fill_direction": sec.fill_direction,
+                    "air_vent_kps": sec.air_vent_kps,
+                    "drain_kps": sec.drain_kps,
                     "limiting_p_100_smys_bar": sec.limiting_p_100_smys_bar,
                     "smys_utilization_pct": sec.smys_utilization_pct,
                     "feasible": sec.feasible,
+                    "infeasible_reasons": sec.infeasibility_causes or sec.infeasible_reasons,
                     "probe_count": len(sec.probes),
+                    "probes": [
+                        {
+                            "index": pr.index,
+                            "kp_m": pr.kp_m,
+                            "kp_formatted": pr.kp_formatted,
+                            "distance_from_start_m": pr.distance_from_start_m,
+                            "role": pr.role,
+                            "has_soil_probe": pr.has_soil_probe,
+                            "soil_probe_offset_cm": pr.soil_probe_offset_cm,
+                        }
+                        for pr in sec.probes
+                    ],
                 }
             ],
             "notes": (
@@ -85,6 +108,9 @@ def export_hydro_sessions_json_bytes(
         "exported_at": now,
         "project_name": plan.project_name,
         "section_count": len(sessions),
+        "policy": plan.policy.model_dump(),
+        "net_water_demand_m3": plan.net_water_demand_m3,
+        "cascade_reusable_m3": plan.cascade_reusable_m3,
         "sessions": sessions,
     }
     return json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")

@@ -1,16 +1,78 @@
 from __future__ import annotations
 
-import collections
+import math
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
-import ezdxf
+INCH_TO_MM: dict[int, float] = {
+    4: 114.3,
+    6: 168.3,
+    8: 219.1,
+    10: 273.1,
+    12: 323.9,
+    14: 355.6,
+    16: 406.4,
+    18: 457.2,
+    20: 508.0,
+    22: 558.8,
+    24: 609.6,
+    26: 660.4,
+    28: 711.2,
+    30: 762.0,
+    32: 812.8,
+    34: 863.6,
+    36: 914.4,
+    38: 965.2,
+    40: 1016.0,
+    42: 1066.8,
+    44: 1117.6,
+    46: 1168.4,
+    48: 1219.2,
+    52: 1320.8,
+    56: 1422.4,
+}
 
-import math
+_OD_INCH_SYMBOL_RE = re.compile(r'(?i)(?:Ø|∅)\s*(\d{1,2})\s*(?:"|”|\'\'|INCH)')
+_OD_PIPELINE_INCH_RE = re.compile(
+    r'(?i)(\d{1,2})\s*(?:"|”|\'\'|INCH)\s*(?:GAS\s+PIPELINE|PIPELINE|DOĞAL\s*GAZ|BORU\s*HATTI)'
+)
+
+
+def _extract_od_from_texts(texts: list[tuple[str, float, float, str]]) -> float | None:
+    """Extract main pipeline OD (mm) from explicit mm strings or nominal inch annotations like ( Ø 48\" )."""
+    for _, _, _, t in texts:
+        m = OD_PATTERN.search(t)
+        if m:
+            val = parse_number(m.group(1))
+            if val and 50.0 <= val <= 2000.0:
+                return val
+
+    sym_hits: list[int] = []
+    pipe_hits: list[int] = []
+    for _, _, _, t in texts:
+        up = t.upper()
+        if "ÖLÇÜLERİ" in up or "OLCULERI" in up or "<" in t or ">" in t:
+            continue
+        for m in _OD_INCH_SYMBOL_RE.finditer(t):
+            inch_val = int(m.group(1))
+            if 4 <= inch_val <= 60:
+                sym_hits.append(inch_val)
+        for m in _OD_PIPELINE_INCH_RE.finditer(t):
+            inch_val = int(m.group(1))
+            if 4 <= inch_val <= 60:
+                pipe_hits.append(inch_val)
+
+    chosen_inch = (max(sym_hits) if sym_hits else None) or (max(pipe_hits) if pipe_hits else None)
+    if chosen_inch is not None:
+        return INCH_TO_MM.get(chosen_inch, round(chosen_inch * 25.4, 1))
+    return None
+
+import ezdxf
 from section_engine.domain.models import (
     ElevationPoint,
     HorizontalCurve,
@@ -60,7 +122,7 @@ def find_dwg2dxf_binary() -> str | None:
     candidates: list[str | None] = [
         shutil.which("dwg2dxf"),
         shutil.which("dwg2dxf.exe"),
-        "/Users/macbook/.local/bin/dwg2dxf",
+        str(Path.home() / ".local" / "bin" / "dwg2dxf"),
         "/usr/local/bin/dwg2dxf",
         "/opt/homebrew/bin/dwg2dxf",
     ]
@@ -92,16 +154,25 @@ def _convert_dwg_to_dxf(dwg_path: Path, tmp_dir: Path) -> Path:
         "text": True,
         "encoding": "utf-8",
         "errors": "replace",
-        "timeout": 60,
+        "timeout": 180,
         "cwd": str(Path(binary).resolve().parent),
     }
     if os.name == "nt":
         run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 
-    proc = subprocess.run(
-        [binary, "-o", str(out_dxf), str(dwg_path)],
-        **run_kwargs,  # type: ignore[arg-type]
-    )
+    try:
+        proc = subprocess.run(
+            [binary, "-o", str(out_dxf), str(dwg_path)],
+            **run_kwargs,  # type: ignore[arg-type]
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"DWG->DXF dönüşümü zaman aşımına uğradı ({dwg_path.name}, >180 sn)."
+        ) from exc
+    if proc.returncode != 0 and (not out_dxf.exists() or out_dxf.stat().st_size == 0):
+        raise RuntimeError(
+            f"DWG->DXF dönüşümü başarısız (kod {proc.returncode}, {dwg_path.name}): {(proc.stderr or proc.stdout or '').strip()}"
+        )
     if not out_dxf.exists() or out_dxf.stat().st_size == 0:
         raise RuntimeError(
             f"DWG->DXF dönüşümü başarısız ({dwg_path.name}): {(proc.stderr or proc.stdout or '').strip()}"
@@ -121,6 +192,11 @@ def _extract_texts(msp) -> list[tuple[str, float, float, str]]:
             txt = e.plain_text().strip().replace("\n", " ")
             if txt:
                 items.append((e.dxf.layer, float(e.dxf.insert.x), float(e.dxf.insert.y), txt))
+        elif etype == "INSERT":
+            for att in getattr(e, "attribs", []):
+                txt = (att.dxf.text or "").strip()
+                if txt:
+                    items.append((att.dxf.layer, float(att.dxf.insert.x), float(att.dxf.insert.y), txt))
     return items
 
 
@@ -516,17 +592,13 @@ def _parse_botas_profile_bands(
             )
 
     # Extract metadata (OD, SMYS, Grade, Class, Design Pressure) if present in annotations
-    od_mm = None
+    od_mm = _extract_od_from_texts(texts)
     smys_mpa = None
     grade = None
     design_p = None
     class_zones: list[LocationClassZone] = []
 
     for layer, x, _, t in texts:
-        if od_mm is None:
-            m = OD_PATTERN.search(t)
-            if m:
-                od_mm = parse_number(m.group(1))
         if smys_mpa is None:
             m = SMYS_PATTERN.search(t)
             if m:
@@ -618,8 +690,9 @@ def _parse_generic_dxf(texts: list[tuple[str, float, float, str]], msp, filename
                     )
                 )
         else:
-            x0 = best_poly[0][0]
-            for x, y in sorted(best_poly, key=lambda p: p[0]):
+            sorted_poly = sorted(best_poly, key=lambda p: p[0])
+            x0 = sorted_poly[0][0]
+            for x, y in sorted_poly:
                 points.append(
                     ElevationPoint(
                         kp_m=round(x - x0, 2),
@@ -686,14 +759,17 @@ def parse_cad_file(file_path: str | Path, original_name: str | None = None) -> P
     filename = original_name or path.name
     ext = path.suffix.lower()
 
-    if ext == ".dwg":
-        with tempfile.TemporaryDirectory() as tmp:
-            dxf_path = _convert_dwg_to_dxf(path, Path(tmp))
-            doc = ezdxf.readfile(str(dxf_path))
-    elif ext == ".dxf":
-        doc = ezdxf.readfile(str(path))
-    else:
-        raise ValueError(f"Desteklenmeyen CAD uzantısı: {ext}")
+    try:
+        if ext == ".dwg":
+            with tempfile.TemporaryDirectory() as tmp:
+                dxf_path = _convert_dwg_to_dxf(path, Path(tmp))
+                doc = ezdxf.readfile(str(dxf_path))
+        elif ext == ".dxf":
+            doc = ezdxf.readfile(str(path))
+        else:
+            raise ValueError(f"Desteklenmeyen CAD uzantısı: {ext}")
+    except (ezdxf.DXFStructureError, OSError) as exc:
+        raise ValueError(f"CAD dosyası okunamadı ({filename}): {exc}") from exc
 
     msp = doc.modelspace()
     texts = _extract_texts(msp)

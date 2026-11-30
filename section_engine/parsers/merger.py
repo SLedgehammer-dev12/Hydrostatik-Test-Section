@@ -16,6 +16,7 @@ from section_engine.domain.models import (
 
 from .common import ParsedSheet, SheetSummary
 from .dwg_dxf_parser import parse_cad_file
+from .gis_parser import parse_geojson_file, parse_gpx_file, parse_landxml_file
 from .image_parser import parse_image_file
 from .kml_parser import parse_kml_or_kmz_file
 from .pdf_parser import parse_pdf_file
@@ -24,8 +25,9 @@ from .table_parser import parse_table_file
 CAD_EXTS = {".dwg", ".dxf"}
 PDF_EXTS = {".pdf"}
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
-TABLE_EXTS = {".xlsx", ".xls", ".csv"}
+TABLE_EXTS = {".xlsx", ".xlsm", ".xls", ".csv", ".tsv", ".txt", ".ncn"}
 KML_EXTS = {".kml", ".kmz"}
+GIS_EXTS = {".geojson", ".gpx", ".xml"}
 
 
 def parse_single_file(file_path: str | Path, original_name: str | None = None) -> ParsedSheet:
@@ -41,28 +43,65 @@ def parse_single_file(file_path: str | Path, original_name: str | None = None) -
         return parse_table_file(path, original_name=original_name)
     if ext in KML_EXTS:
         return parse_kml_or_kmz_file(path, original_name=original_name)
+    if ext == ".geojson":
+        return parse_geojson_file(path, original_name=original_name)
+    if ext == ".gpx":
+        return parse_gpx_file(path, original_name=original_name)
+    if ext == ".xml":
+        return parse_landxml_file(path, original_name=original_name)
     raise ValueError(f"Desteklenmeyen dosya formatı: {ext}")
 
 
 def _merge_wt_segments(segments: list[WallThicknessSegment]) -> list[WallThicknessSegment]:
     if not segments:
         return []
-    ordered = sorted(segments, key=lambda s: (s.start_kp_m, s.end_kp_m))
-    merged: list[WallThicknessSegment] = [ordered[0]]
-    for seg in ordered[1:]:
+    breaks = sorted({s.start_kp_m for s in segments} | {s.end_kp_m for s in segments})
+    elementary: list[WallThicknessSegment] = []
+    for a, b in zip(breaks, breaks[1:]):
+        if b - a <= 1e-3:
+            continue
+        mid = 0.5 * (a + b)
+        covering = [s for s in segments if s.start_kp_m - 1e-6 <= mid <= s.end_kp_m + 1e-6]
+        if not covering:
+            continue
+        # Prefer higher confidence; on equal confidence pick thinner wall thickness (conservative)
+        best = max(covering, key=lambda s: (round(s.confidence, 3), -s.wall_thickness_mm))
+        elementary.append(
+            best.model_copy(update={"start_kp_m": round(a, 2), "end_kp_m": round(b, 2)})
+        )
+
+    if not elementary:
+        return []
+
+    merged: list[WallThicknessSegment] = [elementary[0]]
+    for seg in elementary[1:]:
         prev = merged[-1]
         if (
             abs(prev.wall_thickness_mm - seg.wall_thickness_mm) < 0.05
+            and (prev.od_mm or 0.0) == (seg.od_mm or 0.0)
+            and (prev.smys_mpa or 0.0) == (seg.smys_mpa or 0.0)
             and seg.start_kp_m <= prev.end_kp_m + 25.0
         ):
             merged[-1] = prev.model_copy(
-                update={"end_kp_m": max(prev.end_kp_m, seg.end_kp_m)}
+                update={
+                    "end_kp_m": max(prev.end_kp_m, seg.end_kp_m),
+                    "confidence": max(prev.confidence, seg.confidence),
+                }
             )
         else:
-            if seg.start_kp_m < prev.end_kp_m:
-                seg = seg.model_copy(update={"start_kp_m": prev.end_kp_m})
-            if seg.end_kp_m >= seg.start_kp_m:
+            merged.append(seg)
+
+    # Preserve zero-length point WT transitions (e.g., last table row changing WT at endpoint)
+    for seg in segments:
+        if abs(seg.end_kp_m - seg.start_kp_m) <= 1e-3:
+            already = any(
+                abs(m.wall_thickness_mm - seg.wall_thickness_mm) < 0.05
+                and m.start_kp_m - 1e-3 <= seg.start_kp_m <= m.end_kp_m + 1e-3
+                for m in merged
+            )
+            if not already:
                 merged.append(seg)
+    merged.sort(key=lambda s: (s.start_kp_m, s.end_kp_m))
     return merged
 
 
@@ -111,7 +150,7 @@ def merge_parsed_sheets(
                         f"Pafta çakışması: {prev_name} ve {sheet.filename} "
                         f"{abs(gap):.0f} m boyunca çakışıyor; ortak KP noktaları tekilleştirildi."
                     )
-            prev_max_kp = max(prev_max_kp or s_max, s_max)
+            prev_max_kp = s_max if prev_max_kp is None else max(prev_max_kp, s_max)
             prev_name = sheet.filename
             all_points.extend(sheet.points)
 
@@ -120,6 +159,19 @@ def merge_parsed_sheets(
         all_feats.extend(sheet.features)
         all_waters.extend(sheet.water_sources)
         all_curves.extend(sheet.horizontal_curves)
+
+        if od_mm and sheet.od_mm and abs(od_mm - sheet.od_mm) > 1.0:
+            warnings.append(
+                f"Pafta çelişkisi ({sheet.filename}): Dış çap ({sheet.od_mm} mm) ilk pafta ({od_mm} mm) ile farklı."
+            )
+        if smys_mpa and sheet.smys_mpa and abs(smys_mpa - sheet.smys_mpa) > 1.0:
+            warnings.append(
+                f"Pafta çelişkisi ({sheet.filename}): SMYS ({sheet.smys_mpa} MPa) ilk pafta ({smys_mpa} MPa) ile farklı."
+            )
+        if design_p and sheet.design_pressure_bar and abs(design_p - sheet.design_pressure_bar) > 0.5:
+            warnings.append(
+                f"Pafta çelişkisi ({sheet.filename}): Dizayn basıncı ({sheet.design_pressure_bar} bar) ilk pafta ({design_p} bar) ile farklı."
+            )
 
         od_mm = od_mm or sheet.od_mm
         smys_mpa = smys_mpa or sheet.smys_mpa
@@ -130,9 +182,19 @@ def merge_parsed_sheets(
     # Sort & deduplicate points by kp_m within 0.5 m
     all_points.sort(key=lambda p: (p.kp_m, -p.confidence))
     dedup_points: list[ElevationPoint] = []
+    datum_warned = False
     for pt in all_points:
         if not dedup_points or abs(pt.kp_m - dedup_points[-1].kp_m) > 0.5:
             dedup_points.append(pt)
+        elif (
+            not datum_warned
+            and abs(pt.effective_elevation_m() - dedup_points[-1].effective_elevation_m()) > 5.0
+        ):
+            warnings.append(
+                f"Kot / datum uyuşmazlığı: KP {format_kp(pt.kp_m)} civarında paftalar arasında "
+                f"{abs(pt.effective_elevation_m() - dedup_points[-1].effective_elevation_m()):.1f} m kot farkı tespit edildi."
+            )
+            datum_warned = True
 
     merged_wt = _merge_wt_segments(all_wt)
     # Deduplicate features within 25 m
@@ -209,6 +271,23 @@ def parse_and_merge_files(
 ) -> tuple[PipelineProfile, list[SheetSummary]]:
     """Parse multiple uploaded files and merge them into a unified KP-sorted PipelineProfile."""
     sheets: list[ParsedSheet] = []
+    partial_errors: list[str] = []
+    first_exc: Exception | None = None
     for fpath, orig_name in files:
-        sheets.append(parse_single_file(fpath, original_name=orig_name))
-    return merge_parsed_sheets(sheets, project_name=project_name)
+        try:
+            sheets.append(parse_single_file(fpath, original_name=orig_name))
+        except Exception as exc:
+            if first_exc is None:
+                first_exc = exc
+            partial_errors.append(f"{orig_name}: Dosya okunamadı ({exc})")
+
+    if not sheets:
+        if first_exc is not None:
+            raise first_exc
+        raise ValueError("Okunabilen pafta veya profil dosyası bulunamadı.")
+
+    profile, summaries = merge_parsed_sheets(sheets, project_name=project_name)
+    if partial_errors:
+        merged_warns = list(dict.fromkeys([*profile.warnings, *partial_errors]))
+        profile = profile.model_copy(update={"warnings": merged_warns})
+    return profile, summaries

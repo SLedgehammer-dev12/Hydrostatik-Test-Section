@@ -30,9 +30,11 @@ from .physics import (
     MAX_TEST_SECTION_VOLUME_M3,
     compute_probes,
     evaluate_section,
+    generate_ab_table,
     hydraulic_head_bar,
     pipe_internal_volume_m3,
     smys_pressure_bar,
+    water_ab_coefficients,
     water_density_kg_per_m3,
 )
 
@@ -62,6 +64,7 @@ __all__ = [
     "evaluate_custom_splits",
     "evaluate_section",
     "format_kp",
+    "generate_ab_table",
     "hydraulic_head_bar",
     "load_turkey_locations",
     "optimize_sections",
@@ -69,5 +72,6 @@ __all__ = [
     "populate_3d_alignment",
     "smys_pressure_bar",
     "tm_to_wgs84",
+    "water_ab_coefficients",
     "water_density_kg_per_m3",
 ]

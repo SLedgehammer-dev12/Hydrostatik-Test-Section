@@ -113,6 +113,7 @@ class WaterSourcePoint(BaseModel):
     kp_m: float
     name: str
     has_road_access: bool = True
+    purpose: Literal["supply", "discharge", "both"] = "supply"
     notes: str = ""
 
 
@@ -190,6 +191,8 @@ class ProbeLocation(BaseModel):
     kp_formatted: str
     distance_from_start_m: float
     role: str  # "start_offset", "intermediate", "end_offset"
+    has_soil_probe: bool = True
+    soil_probe_offset_cm: float = 30.0
 
 
 class TestSectionResult(BaseModel):

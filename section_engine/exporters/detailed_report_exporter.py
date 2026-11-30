@@ -20,6 +20,7 @@ from section_engine.domain.physics import (
     smys_pressure_bar,
     water_density_kg_per_m3,
 )
+from section_engine.exporters.font_utils import register_unicode_fonts
 
 NAVY = colors.HexColor("#0F172A")
 SLATE = colors.HexColor("#1E3A5F")
@@ -45,43 +46,7 @@ class ReportMetadata(BaseModel):
 
 
 def _register_fonts() -> tuple[str, str]:
-    regular_candidates = [
-        "/System/Library/Fonts/Supplemental/Arial.ttf",
-        "/Library/Fonts/Arial.ttf",
-        "C:/Windows/Fonts/arial.ttf",
-        "C:/Windows/Fonts/segoeui.ttf",
-        "/System/Library/Fonts/Supplemental/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    ]
-    bold_candidates = [
-        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
-        "/Library/Fonts/Arial Bold.ttf",
-        "C:/Windows/Fonts/arialbd.ttf",
-        "C:/Windows/Fonts/segoeuib.ttf",
-        "/System/Library/Fonts/Supplemental/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-    ]
-    reg = "Helvetica"
-    bold = "Helvetica-Bold"
-    for p in regular_candidates:
-        if Path(p).is_file():
-            try:
-                pdfmetrics.registerFont(TTFont("HydroCorpSans", p))
-                reg = "HydroCorpSans"
-                break
-            except Exception:
-                continue
-    for p in bold_candidates:
-        if Path(p).is_file():
-            try:
-                pdfmetrics.registerFont(TTFont("HydroCorpSansBold", p))
-                bold = "HydroCorpSansBold"
-                break
-            except Exception:
-                continue
-    if bold == "Helvetica-Bold" and reg != "Helvetica":
-        bold = reg
-    return reg, bold
+    return register_unicode_fonts()
 
 
 def _draw_corporate_header(
@@ -243,24 +208,9 @@ def _draw_smys_reference_page(
     page_no: int,
     reg: str,
     bold: str,
-) -> None:
+) -> int:
     pw, ph = A4
-    c.setPageSize(A4)
-    bot_y = _draw_corporate_header(
-        c, pw, ph, meta, plan.project_name, "BORU DAYANIMI (%100 SMYS) VE BİRİM HACİM TABLOSU", page_no, reg, bold
-    )
-
     mx = 36.0
-    y = bot_y - 26
-    c.setFillColor(NAVY)
-    c.setFont(bold, 11)
-    c.drawString(mx, y, "1. Boru Et Kalınlıklarına Göre %100 SMYS Basınç ve Birim Hacim Hesabı")
-    y -= 16
-    c.setFillColor(MUTED)
-    c.setFont(reg, 8.5)
-    c.drawString(mx, y, "Formül: Pt (%100 SMYS) = (2 × S × t / D) × 10 [bar]    |    Di = D - 2t [mm]    |    Vpipe = π × (Di / 1000)² / 4 [m³/m]")
-
-    y -= 24
     headers = [
         "Et Kalınlığı\nt (mm)",
         "Malzeme /\nSMYS (MPa)",
@@ -272,15 +222,39 @@ def _draw_smys_reference_page(
         "Birim Hacim\nVpipe (m³/m)",
     ]
     col_x = [mx, mx + 62, mx + 148, mx + 206, mx + 260, mx + 314, mx + 378, mx + 455]
-    c.setFillColor(SLATE)
-    c.rect(mx, y - 6, pw - 2 * mx, 26, fill=1, stroke=0)
-    c.setFillColor(colors.white)
-    c.setFont(bold, 7.5)
-    for title, cx in zip(headers, col_x):
-        lines = title.split("\n")
-        c.drawString(cx + 4, y + 9, lines[0])
-        if len(lines) > 1:
-            c.drawString(cx + 4, y - 1, lines[1])
+
+    def _start_smys_page(cur_page: int, is_cont: bool) -> float:
+        c.setPageSize(A4)
+        bot_y = _draw_corporate_header(
+            c, pw, ph, meta, plan.project_name, "BORU DAYANIMI (%100 SMYS) VE BİRİM HACİM TABLOSU", cur_page, reg, bold
+        )
+        y_cur = bot_y - 26
+        c.setFillColor(NAVY)
+        c.setFont(bold, 11)
+        title_txt = (
+            "1. Boru Et Kalınlıklarına Göre %100 SMYS Basınç ve Birim Hacim Hesabı (Devam)"
+            if is_cont
+            else "1. Boru Et Kalınlıklarına Göre %100 SMYS Basınç ve Birim Hacim Hesabı"
+        )
+        c.drawString(mx, y_cur, title_txt)
+        y_cur -= 16
+        c.setFillColor(MUTED)
+        c.setFont(reg, 8.5)
+        c.drawString(mx, y_cur, "Formül: Pt (%100 SMYS) = (2 × S × t / D) × 10 [bar]    |    Di = D - 2t [mm]    |    Vpipe = π × (Di / 1000)² / 4 [m³/m]")
+        y_cur -= 24
+        c.setFillColor(SLATE)
+        c.rect(mx, y_cur - 6, pw - 2 * mx, 26, fill=1, stroke=0)
+        c.setFillColor(colors.white)
+        c.setFont(bold, 7.5)
+        for title, cx in zip(headers, col_x):
+            lines = title.split("\n")
+            c.drawString(cx + 4, y_cur + 9, lines[0])
+            if len(lines) > 1:
+                c.drawString(cx + 4, y_cur - 1, lines[1])
+        return y_cur - 24
+
+    cur_page = page_no
+    row_y = _start_smys_page(cur_page, False)
 
     # Collect unique (wt, od, smys, grade) pairs
     seen: dict[tuple[float, float, float], str] = {}
@@ -294,8 +268,13 @@ def _draw_smys_reference_page(
     if not seen:
         seen[(round(profile.default_wall_thickness_mm, 3), round(profile.od_mm, 2), round(profile.smys_mpa, 1))] = profile.material_grade
 
-    row_y = y - 24
     for idx, ((wt, od, smys), grade) in enumerate(sorted(seen.items())):
+        if row_y < 105:
+            _draw_footer_signatures(c, pw, cur_page, reg, bold)
+            c.showPage()
+            cur_page += 1
+            row_y = _start_smys_page(cur_page, True)
+
         di = od - 2.0 * wt
         pt = smys_pressure_bar(od, wt, smys)
         allow = max(pt * (plan.policy.smys_limit_pct / 100.0) - plan.policy.pressure_margin_bar, 0.0)
@@ -324,7 +303,16 @@ def _draw_smys_reference_page(
         row_y -= 20
 
     # Acceptance rules summary box
-    row_y -= 20
+    if row_y < 200:
+        _draw_footer_signatures(c, pw, cur_page, reg, bold)
+        c.showPage()
+        cur_page += 1
+        bot_y = _draw_corporate_header(
+            c, pw, ph, meta, plan.project_name, "ŞARTNAME KABUL KRİTERLERİ", cur_page, reg, bold
+        )
+        row_y = bot_y - 26
+    else:
+        row_y -= 20
     c.setFillColor(SLATE)
     c.setFont(bold, 10)
     c.drawString(mx, row_y, "2. Şartname Kabul Kriterleri (4-NGTL 0-GN-P-002-5007 R4)")
@@ -333,7 +321,7 @@ def _draw_smys_reference_page(
         f"• Madde 4.2 (Class 1 & 2): Minimum test basıncı Pmin >= 1.25 × Pd = {profile.design_pressure_bar * 1.25:.2f} bar.",
         f"• Madde 4.2 (Class 3 & 4): Minimum test basıncı Pmin >= 1.50 × Pd = {profile.design_pressure_bar * 1.50:.2f} bar.",
         f"• Madde 4.2 (Üst Basınç Limiti): En düşük kot noktasında Pmax <= %{plan.policy.smys_limit_pct:.1f} SMYS - {plan.policy.pressure_margin_bar:.1f} bar.",
-        "• Madde 5.6: Hidrolik yük ΔP = ρ(15 °C) × Δh × 9.80665 / 100.000 [bar].",
+        f"• Madde 5.6: Hidrolik yük ΔP = ρ({plan.policy.water_temp_c:.1f} °C) × Δh × {GRAVITY_M_PER_S2:.5f} / 100.000 [bar].",
         "• Madde 10.4.3: Gömülü başlangıç/bitiş noktalarından 1 m içeride ve arada en fazla 2.500 m mesafede sıcaklık probu yerleştirilir.",
     ]
     row_y -= 18
@@ -343,8 +331,9 @@ def _draw_smys_reference_page(
         c.drawString(mx + 6, row_y, line)
         row_y -= 15
 
-    _draw_footer_signatures(c, pw, page_no, reg, bold)
+    _draw_footer_signatures(c, pw, cur_page, reg, bold)
     c.showPage()
+    return cur_page + 1
 
 
 def _draw_master_summary_pages(
@@ -359,18 +348,17 @@ def _draw_master_summary_pages(
     mx = 36.0
     cols = [
         ("SEC", mx + 4),
-        ("SINIF", mx + 32),
+        ("SINIF", mx + 30),
         ("BAŞLANGIÇ\nKP", mx + 64),
-        ("BİTİŞ\nKP", mx + 114),
-        ("UZUNLUK\n(m)", mx + 164),
-        ("BAŞ. KOT\n(m)", mx + 214),
-        ("BİT. KOT\n(m)", mx + 258),
-        ("MAX KOT\n(m)", mx + 302),
-        ("MİN KOT\n(m)", mx + 346),
-        ("ΔH\n(m)", mx + 388),
-        ("Pmin\n(bar)", mx + 422),
-        ("Pmax\n(bar)", mx + 458),
-        ("%SMYS", mx + 494),
+        ("BİTİŞ\nKP", mx + 112),
+        ("UZUNLUK\n(m)", mx + 160),
+        ("HACİM\n(m³)", mx + 206),
+        ("KOT MİN/MAX\n(m)", mx + 252),
+        ("ΔH\n(m)", mx + 322),
+        ("Pmin\n(bar)", mx + 356),
+        ("Pmax\n(bar)", mx + 394),
+        ("%SMYS", mx + 432),
+        ("DURUM", mx + 474),
     ]
 
     page_no = start_page_no
@@ -402,7 +390,7 @@ def _draw_master_summary_pages(
             c.rect(mx, ry - 4, pw - 2 * mx, 18, fill=0, stroke=1)
             c.setFillColor(NAVY)
             c.setFont(reg, 7.2)
-            cls_tag = "3.4" if sec.governing_class >= 3 else "1.2"
+            cls_tag = "C3/4" if sec.governing_class >= 3 else "C1/2"
             dh = sec.max_elevation_m - sec.min_elevation_m
             vals = [
                 str(sec.section_no),
@@ -410,18 +398,30 @@ def _draw_master_summary_pages(
                 sec.start_kp_formatted,
                 sec.end_kp_formatted,
                 f"{sec.length_m:.1f}",
-                f"{sec.start_elevation_m:.2f}",
-                f"{sec.end_elevation_m:.2f}",
-                f"{sec.max_elevation_m:.2f}",
-                f"{sec.min_elevation_m:.2f}",
+                f"{sec.volume_m3:.1f}",
+                f"{sec.min_elevation_m:.1f} / {sec.max_elevation_m:.1f}",
                 f"{dh:.2f}",
                 f"{sec.p_min_bar:.2f}",
                 f"{sec.p_max_bar:.2f}",
                 f"%{sec.smys_utilization_pct:.1f}",
+                "UYGUN" if sec.feasible else "AŞIM",
             ]
-            for val, (_, cx) in zip(vals, cols):
+            for idx_col, (val, (_, cx)) in enumerate(zip(vals, cols)):
+                if idx_col == len(vals) - 1:
+                    c.setFillColor(PASS_FG if sec.feasible else FAIL_FG)
+                    c.setFont(bold, 7.2)
                 c.drawString(cx, ry + 1, val)
             ry -= 18
+
+        if ry >= 100:
+            c.setFillColor(MUTED)
+            c.setFont(reg, 7.8)
+            c.drawString(
+                mx,
+                ry - 8,
+                f"Toplam Uzunluk: {plan.total_length_m:,.1f} m  |  Toplam Hacim: {plan.total_volume_m3:,.1f} m³  |  "
+                f"Kademeli Yeniden Kullanım: {plan.cascade_reusable_m3:,.1f} m³  |  Net Su İhtiyacı: {plan.net_water_demand_m3 or plan.total_volume_m3:,.1f} m³",
+            )
 
         _draw_footer_signatures(c, pw, page_no, reg, bold)
         c.showPage()
@@ -488,7 +488,7 @@ def _draw_section_calculation_page(
     geo_rows = [
         ("Lokasyon Sınıfı", cls_tag, "Başlangıç KP (Ls)", sec.start_kp_formatted),
         ("Başlangıç Kotu (Hs)", f"{sec.start_elevation_m:.3f} m", "Bitiş KP (Le)", sec.end_kp_formatted),
-        ("Bitiş Kotu (He)", f"{sec.end_elevation_m:.3f} m", "Bölüm Uzunluğu (L)", f"{sec.length_m:,.2f} m ({'<= 20.000 m UYGUN' if sec.within_length_limit else 'LİMİT AŞIMI'})"),
+        ("Bitiş Kotu (He)", f"{sec.end_elevation_m:.3f} m", "Bölüm Uzunluğu (L)", f"{sec.length_m:,.2f} m ({f'<= {plan.policy.max_length_m:,.0f} m UYGUN' if sec.within_length_limit else 'LİMİT AŞIMI'})"),
         ("Maksimum Kot (Hmax)", f"{sec.max_elevation_m:.3f} m @ {format_kp(sec.max_elevation_kp_m)}", "Minimum Basınç (Pmin)", f"{sec.p_min_bar:.2f} bar"),
         ("Minimum Kot (Hmin)", f"{sec.min_elevation_m:.3f} m @ {format_kp(sec.min_elevation_kp_m)}", "Maks. Kot Farkı (ΔH)", f"{dh:.3f} m"),
     ]
@@ -542,8 +542,9 @@ def _draw_section_calculation_page(
     c.drawString(mx, y, "3. Boru SMYS ve Çevresel Gerilme (Hoop Stress) Doğrulaması")
     y -= 15
 
-    shoop_min = (sec.p_min_bar * sec.limiting_od_mm) / (2.0 * sec.limiting_wt_mm * 10.0)
-    shoop_max = (sec.p_max_bar * sec.limiting_od_mm) / (2.0 * sec.limiting_wt_mm * 10.0)
+    safe_wt = max(sec.limiting_wt_mm, 0.1)
+    shoop_min = (sec.p_min_bar * sec.limiting_od_mm) / (2.0 * safe_wt * 10.0)
+    shoop_max = (sec.p_max_bar * sec.limiting_od_mm) / (2.0 * safe_wt * 10.0)
     smys_rows = [
         (f"Limit Boru Kesiti: D = {sec.limiting_od_mm:.1f} mm | Di = {sec.limiting_od_mm - 2 * sec.limiting_wt_mm:.1f} mm | En İnce Wt = {sec.limiting_wt_mm:.2f} mm", f"SMYS = {sec.limiting_smys_mpa:.1f} MPa"),
         (f"(Shoop)min = (Pmin × D) / (2 × t × 10) = ({sec.p_min_bar:.2f} × {sec.limiting_od_mm:.1f}) / (2 × {sec.limiting_wt_mm:.2f} × 10)", f"= {shoop_min:.2f} MPa"),
@@ -564,11 +565,16 @@ def _draw_section_calculation_page(
         c.drawRightString(mx + box_w - 6, ry, right_t)
 
     # Block 4: Hacim & Et Kalınlığı Segment Dağılımı
-    y -= len(smys_rows) * 16 + 14
+    y -= len(smys_rows) * 16 + 12
     c.setFillColor(NAVY)
     c.setFont(bold, 9.5)
-    c.drawString(mx, y, f"4. Test Suyu Hacmi ve Et Kalınlığı Dağılımı (Vsec = {sec.volume_m3:,.2f} m³ — {'< 12.500 m³ UYGUN' if sec.within_volume_limit else 'LİMİT AŞIMI'})")
-    y -= 15
+    c.drawString(
+        mx,
+        y,
+        f"4. Test Suyu Hacmi ve Et Kalınlığı Dağılımı (Vsec = {sec.volume_m3:,.2f} m³ — "
+        f"{f'<= {plan.policy.max_volume_m3:,.0f} m³ UYGUN' if sec.within_volume_limit else 'LİMİT AŞIMI'})",
+    )
+    y -= 14
 
     wt_cols = [mx + 4, mx + 82, mx + 160, mx + 235, mx + 305, mx + 375, mx + 448]
     c.setFillColor(SLATE)
@@ -578,13 +584,14 @@ def _draw_section_calculation_page(
     for h_txt, cx in zip(["Baş. KP", "Bit. KP", "Uzunluk (m)", "WT (mm)", "Vpipe (m³/m)", "Hacim (m³)", "%100 SMYS (bar)"], wt_cols):
         c.drawString(cx, y, h_txt)
 
-    ry = y - 16
-    for idx, item in enumerate(sec.wt_breakdown[:7]):
+    ry = y - 15
+    wt_rows_to_draw = sec.wt_breakdown if len(sec.wt_breakdown) <= 7 else sec.wt_breakdown[:6]
+    for idx, item in enumerate(wt_rows_to_draw):
         vpipe = pipe_internal_volume_m3(item.od_mm, item.wall_thickness_mm, 1.0)
         c.setFillColor(LIGHT_BG if idx % 2 == 0 else colors.white)
-        c.rect(mx, ry - 4, box_w, 16, fill=1, stroke=0)
+        c.rect(mx, ry - 4, box_w, 15, fill=1, stroke=0)
         c.setStrokeColor(BORDER)
-        c.rect(mx, ry - 4, box_w, 16, fill=0, stroke=1)
+        c.rect(mx, ry - 4, box_w, 15, fill=0, stroke=1)
         c.setFillColor(NAVY)
         c.setFont(reg, 7.3)
         for val, cx in zip(
@@ -600,31 +607,63 @@ def _draw_section_calculation_page(
             wt_cols,
         ):
             c.drawString(cx, ry, val)
-        ry -= 16
+        ry -= 15
 
-    # Block 5: Sıcaklık Probları (Madde 10.4.3)
-    ry -= 10
+    if len(sec.wt_breakdown) > 7:
+        extra_cnt = len(sec.wt_breakdown) - 6
+        c.setFillColor(MUTED)
+        c.setFont(reg, 7.2)
+        c.drawString(mx + 4, ry, f"... (+{extra_cnt} ek et kalınlığı segmenti — tam liste Excel çıktısında yer alır)")
+        ry -= 13
+
+    # Block 5: Genişletilmiş Saha & Test Mühendisliği Parametreleri (NGTL 5007)
+    ry -= 8
     c.setFillColor(NAVY)
     c.setFont(bold, 9)
-    c.drawString(mx, ry, f"5. Sıcaklık Prob Yerleşimi (NGTL 5007 Madde 10.4.3 — Toplam {len(sec.probes)} adet)")
-    ry -= 13
+    c.drawString(mx, ry, "5. Saha Test Parametreleri (Madde 6, 11, 13, 14.2, 15.2)")
+    ry -= 12
+    c.setFillColor(NAVY)
+    c.setFont(reg, 7.6)
+    c.drawString(
+        mx + 4,
+        ry,
+        f"Başlık 1.33×Pmax: {sec.header_rating_bar:.2f} bar | Vp: {sec.vp_m3_per_bar:.4f} m³/bar | "
+        f"dP/dT: {sec.dp_dt_bar_per_c:.3f} bar/°C | %0.2 Akma Hacmi: {sec.yield_volume_02pct_m3:.3f} m³",
+    )
+    ry -= 12
+    c.setFillColor(MUTED)
+    vents_str = ", ".join(format_kp(k) for k in sec.air_vent_kps[:4]) or "Yok"
+    drains_str = ", ".join(format_kp(k) for k in sec.drain_kps[:4]) or "Yok"
+    c.drawString(
+        mx + 4,
+        ry,
+        f"Dolum Yönü: {sec.fill_direction} | Hava Tahliye KP: {vents_str} | Boşaltma KP: {drains_str}",
+    )
+
+    # Block 6: Sıcaklık Probları (Madde 10.4.1 / 10.4.3)
+    ry -= 14
+    c.setFillColor(NAVY)
+    c.setFont(bold, 9)
+    c.drawString(mx, ry, f"6. Sıcaklık Prob Yerleşimi (NGTL 5007 Madde 10.4.3 — {len(sec.probes)} Boru + {len(sec.probes)} Toprak Probu)")
+    ry -= 12
     probe_list_str = ", ".join(p.kp_formatted for p in sec.probes[:16])
     if len(sec.probes) > 16:
         probe_list_str += f" ... (+{len(sec.probes) - 16} adet)"
     c.setFillColor(MUTED)
-    c.setFont(reg, 7.8)
-    c.drawString(mx + 4, ry, f"Prob KP Konumları: {probe_list_str}")
+    c.setFont(reg, 7.6)
+    c.drawString(mx + 4, ry, f"Prob KP Konumları (Toprak probu borudan 30 cm): {probe_list_str}")
 
     if sec.features_inside:
-        ry -= 13
+        ry -= 12
         feats_str = ", ".join(sec.features_inside[:6])
         c.drawString(mx + 4, ry, f"Bölüm İçindeki Geçiş/Yapılar: {feats_str}")
 
-    if sec.infeasible_reasons:
-        ry -= 14
+    causes_list = sec.infeasibility_causes or sec.infeasible_reasons
+    if causes_list:
+        ry -= 13
         c.setFillColor(FAIL_FG)
-        c.setFont(bold, 7.8)
-        c.drawString(mx + 4, ry, f"Uyarı / Aşım Gerekçesi: {'; '.join(sec.infeasible_reasons)[:110]}")
+        c.setFont(bold, 7.6)
+        c.drawString(mx + 4, ry, f"Uyarı / Aşım Gerekçesi: {'; '.join(causes_list)[:115]}")
 
     _draw_footer_signatures(c, pw, page_no, reg, bold)
     c.showPage()
@@ -680,7 +719,7 @@ def _draw_section_2d_profile_page(
     sliced = slice_elevation_points(sorted_pts, sec.start_kp_m, sec.end_kp_m)
     min_kp = sec.start_kp_m
     max_kp = max(sec.end_kp_m, min_kp + 1.0)
-    elevs = [el for _, el in sliced]
+    elevs = [el for _, el in sliced] or [0.0]
     min_el = min(elevs)
     max_el = max(elevs)
     span_el = max(max_el - min_el, 8.0)
@@ -865,8 +904,7 @@ def export_detailed_report_pdf_bytes(
     _draw_cover_page(c, profile, plan, meta, page_no, reg, bold)
     page_no += 1
 
-    _draw_smys_reference_page(c, profile, plan, meta, page_no, reg, bold)
-    page_no += 1
+    page_no = _draw_smys_reference_page(c, profile, plan, meta, page_no, reg, bold)
 
     page_no = _draw_master_summary_pages(c, plan, meta, page_no, reg, bold)
 

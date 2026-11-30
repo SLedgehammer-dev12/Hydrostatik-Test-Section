@@ -1,15 +1,13 @@
 from __future__ import annotations
 
 from io import BytesIO
-from pathlib import Path
 
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A3, landscape
-from reportlab.pdfbase import pdfmetrics
-from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
 
 from section_engine.domain.models import PipelineProfile, SectioningPlanResult, format_kp
+from section_engine.exporters.font_utils import register_unicode_fonts
 
 SECTION_COLORS = [
     colors.HexColor("#2563EB"),
@@ -21,31 +19,12 @@ SECTION_COLORS = [
 ]
 
 
-def _register_unicode_font() -> str:
-    candidates = [
-        "/System/Library/Fonts/Supplemental/Arial.ttf",
-        "/Library/Fonts/Arial.ttf",
-        "C:/Windows/Fonts/arial.ttf",
-        "C:/Windows/Fonts/segoeui.ttf",
-        "/System/Library/Fonts/Supplemental/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    ]
-    for path in candidates:
-        if Path(path).is_file():
-            try:
-                pdfmetrics.registerFont(TTFont("HydroSans", path))
-                return "HydroSans"
-            except Exception:
-                continue
-    return "Helvetica"
-
-
 def export_pdf_bytes(profile: PipelineProfile, plan: SectioningPlanResult) -> bytes:
-    """Render Didim/Kagizman-style A3 landscape hydrostatic test profile sheet PDF."""
+    """Render Didim/Kagizman-style A3 landscape hydrostatic test profile sheet PDF with multi-page table overflow."""
     buf = BytesIO()
     page_w, page_h = landscape(A3)
     c = canvas.Canvas(buf, pagesize=landscape(A3))
-    font_name = _register_unicode_font()
+    font_name, bold_font = register_unicode_fonts()
 
     margin_x = 42.0
     chart_x0 = 75.0
@@ -163,48 +142,82 @@ def export_pdf_bytes(profile: PipelineProfile, plan: SectioningPlanResult) -> by
         ("Problar", margin_x + 920),
         ("Durum", margin_x + 985),
     ]
-    c.setFillColor(colors.white)
-    c.setFont(font_name, 8)
-    for title, x_c in cols:
-        c.drawString(x_c, tbl_y + 5, title)
+    def _draw_table_header(y_top: float) -> None:
+        c.setFillColor(colors.HexColor("#1E3A5F"))
+        c.rect(margin_x, y_top, page_w - 2 * margin_x, 18, fill=1, stroke=0)
+        c.setFillColor(colors.white)
+        c.setFont(bold_font, 8)
+        for title, x_c in cols:
+            c.drawString(x_c, y_top + 5, title)
 
+    def _draw_section_row(sec, y_row: float) -> None:
+        c.setStrokeColor(colors.HexColor("#E2E8F0"))
+        c.line(margin_x, y_row - 4, page_w - margin_x, y_row - 4)
+        c.setFillColor(colors.HexColor("#0F172A"))
+        c.drawString(cols[0][1], y_row, sec.label[:14])
+        c.drawString(cols[1][1], y_row, sec.start_kp_formatted)
+        c.drawString(cols[2][1], y_row, sec.end_kp_formatted)
+        c.drawString(cols[3][1], y_row, f"{sec.length_m:.1f}")
+        c.drawString(cols[4][1], y_row, f"{sec.volume_m3:.1f}")
+        c.drawString(cols[5][1], y_row, f"{sec.min_elevation_m:.1f} / {sec.max_elevation_m:.1f}")
+        c.drawString(cols[6][1], y_row, f"{sec.p_min_bar:.2f}")
+        c.drawString(cols[7][1], y_row, f"{sec.p_max_bar:.2f}")
+        c.drawString(cols[8][1], y_row, f"{sec.p_start_bar:.2f} / {sec.p_end_bar:.2f}")
+        c.drawString(cols[9][1], y_row, f"{sec.limiting_wt_mm:.2f}")
+        c.drawString(cols[10][1], y_row, f"{sec.smys_utilization_pct:.1f}%")
+        c.drawString(cols[11][1], y_row, f"{len(sec.probes)} adet")
+        c.setFillColor(colors.HexColor("#15803D") if sec.feasible else colors.HexColor("#B91C1C"))
+        c.drawString(cols[12][1], y_row, "UYGUN" if sec.feasible else "SINIR AŞIMI")
+
+    def _draw_footer(page_idx: int, total_pages: int) -> None:
+        c.setStrokeColor(colors.HexColor("#94A3B8"))
+        c.rect(margin_x, 22, page_w - 2 * margin_x, 30, fill=0, stroke=1)
+        c.setFillColor(colors.HexColor("#334155"))
+        c.setFont(font_name, 8)
+        c.drawString(
+            margin_x + 10,
+            34,
+            f"Toplam Uzunluk: {plan.total_length_m:.1f} m | Toplam Hacim: {plan.total_volume_m3:.1f} m³ | "
+            f"Üst SMYS Limiti: %{plan.policy.smys_limit_pct:.1f} (Marj: {plan.policy.pressure_margin_bar:.1f} bar) | "
+            f"Sayfa {page_idx}/{total_pages}",
+        )
+        c.drawRightString(page_w - margin_x - 10, 34, "Yapı Denetim / Şantiye Şefi Onayı: ________________________")
+
+    first_page_cap = 11
+    cont_page_cap = 28
+    remaining = plan.sections[first_page_cap:]
+    cont_chunks = [remaining[i : i + cont_page_cap] for i in range(0, len(remaining), cont_page_cap)]
+    total_pages = 1 + len(cont_chunks)
+
+    _draw_table_header(tbl_y)
     row_y = tbl_y - 16
     c.setFont(font_name, 8)
-    for sec in plan.sections[:11]:
-        c.setStrokeColor(colors.HexColor("#E2E8F0"))
-        c.line(margin_x, row_y - 4, page_w - margin_x, row_y - 4)
-        c.setFillColor(colors.HexColor("#0F172A"))
-        c.drawString(cols[0][1], row_y, sec.label[:14])
-        c.drawString(cols[1][1], row_y, sec.start_kp_formatted)
-        c.drawString(cols[2][1], row_y, sec.end_kp_formatted)
-        c.drawString(cols[3][1], row_y, f"{sec.length_m:.1f}")
-        c.drawString(cols[4][1], row_y, f"{sec.volume_m3:.1f}")
-        c.drawString(cols[5][1], row_y, f"{sec.min_elevation_m:.1f} / {sec.max_elevation_m:.1f}")
-        c.drawString(cols[6][1], row_y, f"{sec.p_min_bar:.2f}")
-        c.drawString(cols[7][1], row_y, f"{sec.p_max_bar:.2f}")
-        c.drawString(cols[8][1], row_y, f"{sec.p_start_bar:.2f} / {sec.p_end_bar:.2f}")
-        c.drawString(cols[9][1], row_y, f"{sec.limiting_wt_mm:.2f}")
-        c.drawString(cols[10][1], row_y, f"{sec.smys_utilization_pct:.1f}%")
-        c.drawString(cols[11][1], row_y, f"{len(sec.probes)} adet")
-        c.setFillColor(colors.HexColor("#15803D") if sec.feasible else colors.HexColor("#B91C1C"))
-        c.drawString(cols[12][1], row_y, "UYGUN" if sec.feasible else "SINIR AŞIMI")
+    for sec in plan.sections[:first_page_cap]:
+        _draw_section_row(sec, row_y)
         row_y -= 17
-        if row_y < 60:
-            break
 
-    # Footer / Title block
-    c.setStrokeColor(colors.HexColor("#94A3B8"))
-    c.rect(margin_x, 22, page_w - 2 * margin_x, 30, fill=0, stroke=1)
-    c.setFillColor(colors.HexColor("#334155"))
-    c.setFont(font_name, 8)
-    c.drawString(
-        margin_x + 10,
-        34,
-        f"Toplam Uzunluk: {plan.total_length_m:.1f} m | Toplam Hacim: {plan.total_volume_m3:.1f} m³ | "
-        f"Üst SMYS Limiti: %{plan.policy.smys_limit_pct:.1f} (Marj: {plan.policy.pressure_margin_bar:.1f} bar)",
-    )
-    c.drawRightString(page_w - margin_x - 10, 34, "Yapı Denetim / Şantiye Şefi Onayı: ________________________")
-
+    _draw_footer(1, total_pages)
     c.showPage()
+
+    for c_idx, chunk in enumerate(cont_chunks, start=2):
+        c.setFillColor(colors.HexColor("#0F172A"))
+        c.rect(margin_x, page_h - 54, page_w - 2 * margin_x, 30, fill=1, stroke=0)
+        c.setFillColor(colors.white)
+        c.setFont(bold_font, 11)
+        c.drawString(
+            margin_x + 12,
+            page_h - 43,
+            f"NGTL 5007 TEST BÖLÜMLERİ TABLOSU (DEVAM) — {plan.project_name}",
+        )
+        cont_tbl_y = page_h - 90
+        _draw_table_header(cont_tbl_y)
+        ry = cont_tbl_y - 18
+        c.setFont(font_name, 8)
+        for sec in chunk:
+            _draw_section_row(sec, ry)
+            ry -= 18
+        _draw_footer(c_idx, total_pages)
+        c.showPage()
+
     c.save()
     return buf.getvalue()

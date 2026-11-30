@@ -27,13 +27,43 @@ STATION_TYPES = {"pig_station", "valve_station"}
 CROSSING_TYPES = {"wet_stream", "dry_stream", "highway", "road", "railway", "hdd", "special_crossing"}
 
 
-def _dedupe_sorted(values: Iterable[float], tol_m: float = 1.0) -> list[float]:
-    sorted_vals = sorted(float(v) for v in values)
-    result: list[float] = []
-    for v in sorted_vals:
-        if not result or abs(v - result[-1]) > tol_m:
-            result.append(round(v, 3))
-    return result
+def _dedupe_sorted(
+    values: Iterable[float],
+    tol_m: float = 1.0,
+    priority_values: Iterable[float] = (),
+) -> list[float]:
+    kept: list[float] = []
+    for raw_p in sorted(float(v) for v in priority_values):
+        val = round(raw_p, 3)
+        if not kept or abs(val - kept[-1]) > tol_m:
+            kept.append(val)
+
+    for raw_v in sorted(float(v) for v in values):
+        val = round(raw_v, 3)
+        if all(abs(val - existing) > tol_m for existing in kept):
+            kept.append(val)
+
+    kept.sort()
+    return kept
+
+
+def _snap_outside_forbidden(
+    kp_m: float,
+    forbidden: list[tuple[float, float]],
+    lo_limit: float,
+    hi_limit: float,
+) -> float | None:
+    for f_lo, f_hi in forbidden:
+        if f_lo + 1e-6 < kp_m < f_hi - 1e-6:
+            choices = [
+                cand
+                for cand in (f_lo, f_hi)
+                if lo_limit < cand < hi_limit and not _is_forbidden(cand, forbidden)
+            ]
+            if not choices:
+                return None
+            return min(choices, key=lambda c: abs(c - kp_m))
+    return kp_m if lo_limit < kp_m < hi_limit else None
 
 
 def _collect_forbidden_intervals(
@@ -64,51 +94,80 @@ def _is_forbidden(kp_m: float, forbidden: list[tuple[float, float]]) -> bool:
 
 
 def _collect_mandatory_splits(
-    profile: PipelineProfile, policy: SectioningPolicy
+    profile: PipelineProfile,
+    policy: SectioningPolicy,
+    forbidden: list[tuple[float, float]] | None = None,
 ) -> tuple[list[float], list[float]]:
     start_kp = profile.min_kp_m
     end_kp = profile.max_kp_m
+    lo_limit = start_kp + 1.0
+    hi_limit = end_kp - 1.0
     mandatory: list[float] = [start_kp, end_kp]
+    active_forbidden = forbidden if forbidden is not None else _collect_forbidden_intervals(profile, policy)
 
     locked: list[float] = []
     for kp in policy.locked_split_kps:
-        if start_kp + 1.0 < kp < end_kp - 1.0:
-            mandatory.append(kp)
+        if lo_limit < kp < hi_limit:
             locked.append(kp)
 
+    pretest_intervals: list[tuple[float, float]] = []
     for feat in profile.features:
         if feat.feature_type in STATION_TYPES and (policy.split_at_stations or feat.force_split):
             mid = 0.5 * (feat.kp_start_m + feat.kp_end_m)
-            if start_kp + 1.0 < mid < end_kp - 1.0:
+            if lo_limit < mid < hi_limit:
                 mandatory.append(mid)
         elif feat.force_split and feat.feature_type not in CROSSING_TYPES:
             mid = 0.5 * (feat.kp_start_m + feat.kp_end_m)
-            if start_kp + 1.0 < mid < end_kp - 1.0:
+            if lo_limit < mid < hi_limit:
                 mandatory.append(mid)
         elif (policy.isolate_crossings_as_pretest or feat.isolate_pretest) and feat.feature_type in CROSSING_TYPES:
             pad = policy.crossing_buffer_m if (policy.forbid_header_in_crossings and feat.forbid_header) else 0.0
-            left_kp = feat.kp_start_m - pad
-            right_kp = feat.kp_end_m + pad
-            if start_kp + 1.0 < left_kp < end_kp - 1.0:
+            pretest_intervals.append((feat.kp_start_m - pad, feat.kp_end_m + pad))
+
+    if pretest_intervals:
+        pretest_intervals.sort()
+        merged_pretest: list[tuple[float, float]] = [pretest_intervals[0]]
+        for p_lo, p_hi in pretest_intervals[1:]:
+            prev_lo, prev_hi = merged_pretest[-1]
+            if p_lo <= prev_hi + 1.0:
+                merged_pretest[-1] = (prev_lo, max(prev_hi, p_hi))
+            else:
+                merged_pretest.append((p_lo, p_hi))
+        for left_kp, right_kp in merged_pretest:
+            if lo_limit < left_kp < hi_limit:
                 mandatory.append(left_kp)
-            if start_kp + 1.0 < right_kp < end_kp - 1.0:
+            if lo_limit < right_kp < hi_limit:
                 mandatory.append(right_kp)
 
     if policy.split_on_wt_change and len(profile.wt_segments) > 1:
         for seg in profile.wt_segments:
-            if start_kp + 1.0 < seg.start_kp_m < end_kp - 1.0:
-                mandatory.append(seg.start_kp_m)
-            if start_kp + 1.0 < seg.end_kp_m < end_kp - 1.0:
-                mandatory.append(seg.end_kp_m)
+            for boundary in (seg.start_kp_m, seg.end_kp_m):
+                snapped = _snap_outside_forbidden(boundary, active_forbidden, lo_limit, hi_limit)
+                if snapped is not None:
+                    mandatory.append(snapped)
 
     if policy.split_on_class_change and len(profile.class_zones) > 1:
         for zone in profile.class_zones:
-            if start_kp + 1.0 < zone.start_kp_m < end_kp - 1.0:
-                mandatory.append(zone.start_kp_m)
-            if start_kp + 1.0 < zone.end_kp_m < end_kp - 1.0:
-                mandatory.append(zone.end_kp_m)
+            for boundary in (zone.start_kp_m, zone.end_kp_m):
+                snapped = _snap_outside_forbidden(boundary, active_forbidden, lo_limit, hi_limit)
+                if snapped is not None:
+                    mandatory.append(snapped)
 
-    return _dedupe_sorted(mandatory), _dedupe_sorted(locked)
+    locked_clean = _dedupe_sorted(locked)
+    mandatory_clean = _dedupe_sorted(mandatory, priority_values=[start_kp, end_kp, *locked_clean])
+    return mandatory_clean, locked_clean
+
+
+def _uniform_sample(items: list[float], count: int) -> list[float]:
+    if count <= 0 or not items:
+        return []
+    if len(items) <= count:
+        return list(items)
+    if count == 1:
+        return [items[len(items) // 2]]
+    n_items = len(items)
+    indices = [int(round(i * (n_items - 1) / (count - 1))) for i in range(count)]
+    return [items[idx] for idx in indices]
 
 
 def _generate_candidates_for_span(
@@ -117,12 +176,15 @@ def _generate_candidates_for_span(
     span_end: float,
     forbidden: list[tuple[float, float]],
     max_candidates: int = 180,
+    elev_step_m: float = 15.0,
 ) -> list[float]:
     raw: list[float] = [span_start, span_end]
+    water_kps: list[float] = []
 
     for ws in profile.water_sources:
         if span_start + 5.0 < ws.kp_m < span_end - 5.0 and not _is_forbidden(ws.kp_m, forbidden):
             raw.append(ws.kp_m)
+            water_kps.append(round(ws.kp_m, 3))
 
     # Pick key profile vertices: strict prominence-filtered extrema + elevation-contour steps + subsampling
     inside_pts = [p for p in profile.points if span_start + 5.0 < p.kp_m < span_end - 5.0]
@@ -134,10 +196,11 @@ def _generate_candidates_for_span(
         step = max(1, len(inside_pts) // (max_candidates // 2))
         extrema_kps: list[float] = []
         contour_kps: list[float] = []
+        contour_step = max(2.0, elev_step_m)
         last_contour_el = inside_pts[0].effective_elevation_m()
         for idx, pt in enumerate(inside_pts):
             el = pt.effective_elevation_m()
-            if abs(el - last_contour_el) >= 15.0 and not _is_forbidden(pt.kp_m, forbidden):
+            if abs(el - last_contour_el) >= contour_step and not _is_forbidden(pt.kp_m, forbidden):
                 contour_kps.append(pt.kp_m)
                 last_contour_el = el
 
@@ -160,12 +223,14 @@ def _generate_candidates_for_span(
             if idx % step == 0 and not _is_forbidden(pt.kp_m, forbidden):
                 raw.append(pt.kp_m)
 
-        # Cap extrema & contour candidates so DP never blows past max_candidates
-        if len(extrema_kps) > 50:
-            ex_step = max(1, len(extrema_kps) // 50)
+        # Cap extrema & contour candidates proportionally to max_candidates
+        extrema_cap = max(50, max_candidates // 3)
+        contour_cap = max(40, max_candidates // 2)
+        if len(extrema_kps) > extrema_cap:
+            ex_step = max(1, len(extrema_kps) // extrema_cap)
             extrema_kps = extrema_kps[::ex_step]
-        if len(contour_kps) > 40:
-            c_step = max(1, len(contour_kps) // 40)
+        if len(contour_kps) > contour_cap:
+            c_step = max(1, len(contour_kps) // contour_cap)
             contour_kps = contour_kps[::c_step]
         raw.extend(extrema_kps)
         raw.extend(contour_kps)
@@ -179,11 +244,17 @@ def _generate_candidates_for_span(
             if not _is_forbidden(kp, forbidden):
                 raw.append(kp)
 
-    deduped = _dedupe_sorted(raw, tol_m=5.0)
+    deduped = _dedupe_sorted(raw, tol_m=5.0, priority_values=[span_start, span_end, *water_kps])
     if len(deduped) > max_candidates:
+        cap = max(2, max_candidates - 2)
         interior = deduped[1:-1]
-        keep_step = max(1, len(interior) // (max_candidates - 2))
-        deduped = [deduped[0], *interior[::keep_step][: max_candidates - 2], deduped[-1]]
+        water_set = {round(w, 3) for w in water_kps}
+        kept_water = _uniform_sample([kp for kp in interior if kp in water_set], max(1, cap // 3))
+        kept_water_set = set(kept_water)
+        other_interior = [kp for kp in interior if kp not in kept_water_set]
+        rem_cap = max(0, cap - len(kept_water))
+        kept_other = _uniform_sample(other_interior, rem_cap)
+        deduped = sorted([deduped[0], *kept_water, *kept_other, deduped[-1]])
     return deduped
 
 
@@ -303,20 +374,34 @@ def _prepare_fast_context(profile: PipelineProfile, policy: SectioningPolicy):
     }
 
 
+def _min_elev_on_interval(
+    kps: list[float], elevs: list[float], a_kp: float, b_kp: float
+) -> float:
+    min_el = min(_interp_elev_fast(kps, elevs, a_kp), _interp_elev_fast(kps, elevs, b_kp))
+    lo_idx = bisect_right(kps, a_kp + 1e-6)
+    hi_idx = bisect_left(kps, b_kp - 1e-6)
+    if hi_idx > lo_idx:
+        s_min = min(elevs[lo_idx:hi_idx])
+        if s_min < min_el:
+            min_el = s_min
+    return min_el
+
+
 def _fast_eval_pair(
     ctx: dict,
     start_kp: float,
     end_kp: float,
     pre_min_el: float | None = None,
     pre_max_el: float | None = None,
+    local_smys: bool = False,
 ) -> tuple[bool, bool, bool, float, float, float, float]:
     """Fast scalar evaluation matching evaluate_section physics for DP inner loop."""
+    kps = ctx["kps"]
+    elevs = ctx["elevs"]
     if pre_min_el is not None and pre_max_el is not None:
         min_el = pre_min_el
         max_el = pre_max_el
     else:
-        kps = ctx["kps"]
-        elevs = ctx["elevs"]
         e_start = _interp_elev_fast(kps, elevs, start_kp)
         e_end = _interp_elev_fast(kps, elevs, end_kp)
         min_el = min(e_start, e_end)
@@ -337,9 +422,11 @@ def _fast_eval_pair(
 
     # Volume & limiting 100% SMYS pressure across non-overlapping WT intervals
     wt_tuples = ctx["wt_tuples"]
+    covered_spans: list[tuple[float, float, float]] = []
     if not wt_tuples:
         vol_m3 = ctx["def_vol_per_m"] * length_m
         limiting_p100 = ctx["def_p100"]
+        covered_spans.append((start_kp, end_kp, ctx["def_p100"]))
     else:
         vol_m3 = 0.0
         limiting_p100 = float("inf")
@@ -353,20 +440,24 @@ def _fast_eval_pair(
                 vol_m3 += ctx["def_vol_per_m"] * (ov_start - cursor)
                 if ctx["def_p100"] < limiting_p100:
                     limiting_p100 = ctx["def_p100"]
+                covered_spans.append((cursor, ov_start, ctx["def_p100"]))
             s_cur = cursor if cursor > ov_start else ov_start
             seg_len = ov_end - s_cur
             if seg_len > 1e-3:
                 vol_m3 += v_per_m * seg_len
                 if p100 < limiting_p100:
                     limiting_p100 = p100
+                covered_spans.append((s_cur, ov_end, p100))
                 cursor = ov_end
         if cursor < end_kp - 1e-3:
             vol_m3 += ctx["def_vol_per_m"] * (end_kp - cursor)
             if ctx["def_p100"] < limiting_p100:
                 limiting_p100 = ctx["def_p100"]
+            covered_spans.append((cursor, end_kp, ctx["def_p100"]))
         if limiting_p100 == float("inf"):
             limiting_p100 = ctx["def_p100"]
             vol_m3 = ctx["def_vol_per_m"] * length_m
+            covered_spans = [(start_kp, end_kp, ctx["def_p100"])]
 
     vol_m3 = round(vol_m3, 3)
 
@@ -395,40 +486,48 @@ def _fast_eval_pair(
 
     min_factor = CLASS_3_4_MIN_FACTOR if gov_cls >= 3 else CLASS_1_2_MIN_FACTOR
     p_min = ctx["design_p"] * min_factor
-    p_max = p_min + (max_el - min_el) * ctx["head_factor"]
-    allowable_p_max = max(limiting_p100 * ctx["smys_pct"] - ctx["margin_bar"], 0.0)
-    smys_util = (p_max / limiting_p100 * 100.0) if limiting_p100 > 0 else 999.0
+
+    if local_smys and len(covered_spans) > 1:
+        max_local_util = 0.0
+        worst_p_loc = p_min
+        worst_allow = max(limiting_p100 * ctx["smys_pct"] - ctx["margin_bar"], 0.0)
+        local_exceeded = False
+        for seg_a, seg_b, seg_p100 in covered_spans:
+            seg_min_el = _min_elev_on_interval(kps, elevs, seg_a, seg_b)
+            p_loc = p_min + (max_el - seg_min_el) * ctx["head_factor"]
+            seg_allow = max(seg_p100 * ctx["smys_pct"] - ctx["margin_bar"], 0.0)
+            util = (p_loc / seg_p100 * 100.0) if seg_p100 > 0 else 999.0
+            if util > max_local_util:
+                max_local_util = util
+                worst_p_loc = p_loc
+                worst_allow = seg_allow
+            if p_loc > seg_allow + 1e-6:
+                local_exceeded = True
+        p_max = worst_p_loc
+        allowable_p_max = worst_allow
+        smys_util = max_local_util
+        within_p = not local_exceeded
+    else:
+        p_max = p_min + (max_el - min_el) * ctx["head_factor"]
+        allowable_p_max = max(limiting_p100 * ctx["smys_pct"] - ctx["margin_bar"], 0.0)
+        smys_util = (p_max / limiting_p100 * 100.0) if limiting_p100 > 0 else 999.0
+        within_p = p_max <= allowable_p_max + 1e-6
 
     within_len = length_m <= ctx["max_len"] + 1e-6
     within_vol = vol_m3 <= ctx["max_vol"] + 1e-6
-    within_p = p_max <= allowable_p_max + 1e-6
     feasible = within_len and within_vol and within_p
     return feasible, within_p, within_vol, p_max, allowable_p_max, vol_m3, smys_util
 
 
-def _solve_span_dp(
+def _run_span_dp_candidates(
     profile: PipelineProfile,
-    span_start: float,
-    span_end: float,
+    candidates: list[float],
     policy: SectioningPolicy,
-    forbidden: list[tuple[float, float]],
-    fast_ctx: dict | None = None,
-) -> list[float]:
-    """Return optimal split KPs inside [span_start, span_end] (excluding endpoints)."""
-    ctx = fast_ctx or _prepare_fast_context(profile, policy)
-    if not policy.local_smys_check:
-        quick_ok, *_ = _fast_eval_pair(ctx, span_start, span_end)
-        if quick_ok:
-            return []
-    else:
-        quick_sec = evaluate_section(profile, span_start, span_end, policy, section_no=1)
-        if quick_sec.feasible:
-            return []
-
-    candidates = _generate_candidates_for_span(profile, span_start, span_end, forbidden)
+    ctx: dict,
+) -> tuple[list[float], bool]:
     n = len(candidates)
     if n <= 2:
-        return []
+        return [], False
 
     kps = ctx["kps"]
     elevs = ctx["elevs"]
@@ -442,9 +541,10 @@ def _solve_span_dp(
     dp[0] = (0, 0.0)
 
     # Also track minimum-violation fallback if strict feasibility cannot bridge a steep cliff / wide gap
-    fb_dp: list[tuple[int, int, float]] = [(10**9, 10**9, float("inf"))] * n
+    # Tuple order: (infeasible_count, excess_bucket, section_count, penalty_tiebreak)
+    fb_dp: list[tuple[int, float, int, float]] = [(10**9, float("inf"), 10**9, float("inf"))] * n
     fb_parent: list[int] = [-1] * n
-    fb_dp[0] = (0, 0, 0.0)
+    fb_dp[0] = (0, 0.0, 0, 0.0)
 
     for i in range(n - 1):
         if dp[i][0] >= 10**9 and fb_dp[i][0] >= 10**9:
@@ -477,19 +577,14 @@ def _solve_span_dp(
             sec_min_el = inc_min if inc_min < cand_elevs[j] else cand_elevs[j]
             sec_max_el = inc_max if inc_max > cand_elevs[j] else cand_elevs[j]
 
-            if policy.local_smys_check:
-                sec_eval = evaluate_section(profile, c_i, c_j, policy, section_no=1)
-                feasible = sec_eval.feasible
-                within_p = sec_eval.within_pressure_limit
-                within_vol = sec_eval.within_volume_limit
-                p_max = sec_eval.p_max_bar
-                allow_p = sec_eval.allowable_p_max_bar
-                vol_m3 = sec_eval.volume_m3
-                smys_util = sec_eval.smys_utilization_pct
-            else:
-                feasible, within_p, within_vol, p_max, allow_p, vol_m3, smys_util = _fast_eval_pair(
-                    ctx, c_i, c_j, pre_min_el=sec_min_el, pre_max_el=sec_max_el
-                )
+            feasible, within_p, within_vol, p_max, allow_p, vol_m3, smys_util = _fast_eval_pair(
+                ctx,
+                c_i,
+                c_j,
+                pre_min_el=sec_min_el,
+                pre_max_el=sec_max_el,
+                local_smys=policy.local_smys_check,
+            )
 
             sliver_penalty = sliver_weight if seg_len < 200.0 and n > 2 else 0.0
             boundary_pen = (header_pens[j] if j < n - 1 else 0.0) + sliver_penalty + (smys_util / 1000.0)
@@ -510,8 +605,9 @@ def _solve_span_dp(
                 excess += max(vol_m3 - policy.max_volume_m3, 0.0) / 100.0
             fb_cand = (
                 fb_dp[i][0] + infeasible_count,
-                fb_dp[i][1] + 1,
-                fb_dp[i][2] + excess + boundary_pen,
+                round(fb_dp[i][1] + excess, 1),
+                fb_dp[i][2] + 1,
+                fb_dp[i][3] + boundary_pen,
             )
             if fb_cand < fb_dp[j]:
                 fb_dp[j] = fb_cand
@@ -520,7 +616,8 @@ def _solve_span_dp(
             if over_len:
                 bridged_over_max_len = True
 
-    chosen_parent = parent if dp[-1][0] < 10**9 else fb_parent
+    exact_feasible = dp[-1][0] < 10**9
+    chosen_parent = parent if exact_feasible else fb_parent
     splits: list[float] = []
     cur = n - 1
     while cur > 0:
@@ -531,6 +628,65 @@ def _solve_span_dp(
             splits.append(candidates[prev])
         cur = prev
     splits.reverse()
+    return splits, exact_feasible
+
+
+def _solve_span_dp(
+    profile: PipelineProfile,
+    span_start: float,
+    span_end: float,
+    policy: SectioningPolicy,
+    forbidden: list[tuple[float, float]],
+    fast_ctx: dict | None = None,
+) -> list[float]:
+    """Return optimal split KPs inside [span_start, span_end] (excluding endpoints)."""
+    ctx = fast_ctx or _prepare_fast_context(profile, policy)
+    quick_ok, *_ = _fast_eval_pair(
+        ctx, span_start, span_end, local_smys=policy.local_smys_check
+    )
+    if quick_ok and (span_end - span_start) <= ctx["max_len"] + 1e-6:
+        return []
+
+    min_wt = min(
+        [profile.default_wall_thickness_mm, *[w.wall_thickness_mm for w in profile.wt_segments]],
+        default=profile.default_wall_thickness_mm,
+    )
+    p_min = 1.25 * profile.design_pressure_bar
+    p_lim = (2.0 * profile.smys_mpa * min_wt / profile.od_mm) * 10.0 * (
+        policy.smys_limit_pct / 100.0
+    ) - policy.pressure_margin_bar
+    allowable_dz = max(5.0, (p_lim - p_min) / 0.0981)
+    adaptive_elev_step = max(3.5, min(15.0, allowable_dz * 0.35))
+
+    span_pts_count = sum(1 for pt in profile.points if span_start + 5.0 < pt.kp_m < span_end - 5.0)
+    base_max_cands = 180 if allowable_dz >= 60.0 else min(max(180, span_pts_count + 2), 420)
+
+    candidates = _generate_candidates_for_span(
+        profile,
+        span_start,
+        span_end,
+        forbidden,
+        max_candidates=base_max_cands,
+        elev_step_m=adaptive_elev_step,
+    )
+    splits, exact_ok = _run_span_dp_candidates(profile, candidates, policy, ctx)
+    if exact_ok or span_pts_count <= len(candidates) - 2:
+        return splits
+
+    # High-resolution refinement pass on steep/tight pressure windows when coarse candidates cannot bridge a slope
+    fine_max_cands = min(max(base_max_cands, span_pts_count + 2), 1500)
+    fine_cands = _generate_candidates_for_span(
+        profile,
+        span_start,
+        span_end,
+        forbidden,
+        max_candidates=fine_max_cands,
+        elev_step_m=max(2.5, allowable_dz * 0.25),
+    )
+    if len(fine_cands) > len(candidates):
+        fine_splits, fine_ok = _run_span_dp_candidates(profile, fine_cands, policy, ctx)
+        if fine_ok or len(fine_splits) > len(splits):
+            return fine_splits
     return splits
 
 
@@ -559,7 +715,7 @@ def optimize_sections(
         update={"points": sorted(profile.points, key=lambda p: p.kp_m)}
     )
     forbidden = _collect_forbidden_intervals(sorted_profile, policy)
-    mandatory_kps, locked_kps = _collect_mandatory_splits(sorted_profile, policy)
+    mandatory_kps, locked_kps = _collect_mandatory_splits(sorted_profile, policy, forbidden=forbidden)
     fast_ctx = _prepare_fast_context(sorted_profile, policy)
 
     all_splits: list[float] = list(mandatory_kps)
@@ -573,7 +729,7 @@ def optimize_sections(
         )
         all_splits.extend(inner_splits)
 
-    final_splits = _dedupe_sorted(all_splits, tol_m=1.0)
+    final_splits = _dedupe_sorted(all_splits, tol_m=1.0, priority_values=mandatory_kps)
     return evaluate_custom_splits(
         sorted_profile,
         final_splits,

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import re
 from pathlib import Path
 
@@ -28,7 +29,12 @@ from .common import (
     parse_kp_to_m,
     parse_number,
 )
-from .image_parser import _DEFAULT_OCR_TEXT_FN, run_offline_ocr_on_image_bytes, run_offline_ocr_tokens
+from .image_parser import (
+    _DEFAULT_OCR_TEXT_FN,
+    run_offline_ocr_on_image_bytes,
+    run_offline_ocr_tokens,
+    tokens_to_lines,
+)
 
 
 def _extract_vector_profile_from_page(
@@ -67,17 +73,21 @@ def _extract_vector_profile_from_page(
     best_kp_row.sort(key=lambda t: t[0])
 
     # Linear fit X -> KP_m using first and last monotonic ticks
-    x_min_tick, _, kp_min_tick = best_kp_row[0]
+    x_min_tick, kp_row_y, kp_min_tick = best_kp_row[0]
     x_max_tick, _, kp_max_tick = best_kp_row[-1]
     if abs(x_max_tick - x_min_tick) < 20.0 or kp_max_tick <= kp_min_tick:
         return ([], [])
 
-    # 2. Locate vertical elevation axis ticks to the left of x_min_tick (or near left edge)
+    tick_dx = (x_max_tick - x_min_tick) / max(1, len(best_kp_row) - 1)
+    chart_x0 = x_min_tick - max(30.0, 1.5 * tick_dx)
+    chart_x1 = x_max_tick + max(30.0, 0.5 * tick_dx)
+
+    # 2. Locate vertical elevation axis ticks (left axis or repeated profile grid columns)
     elev_candidates: list[tuple[float, float, float]] = []
     for w in words:
         x_c = (w[0] + w[2]) * 0.5
         y_c = (w[1] + w[3]) * 0.5
-        if x_c <= x_min_tick + 15.0 and y_c <= best_kp_row[0][1] + 30.0:
+        if chart_x0 - 80.0 <= x_c <= chart_x1 + 40.0 and y_c <= kp_row_y - 4.0:
             val = parse_number(w[4])
             if val is not None and -200.0 <= val <= 4000.0 and "+" not in w[4]:
                 elev_candidates.append((x_c, y_c, val))
@@ -93,21 +103,26 @@ def _extract_vector_profile_from_page(
         if not placed:
             col_groups.append([item])
 
-    best_elev_col = max(col_groups, key=len, default=[])
-    # Verify elevation decreases as Y increases (PDF Y increases downward)
-    best_elev_col.sort(key=lambda t: t[1])  # top (lowest Y, highest elev) to bottom (highest Y, lowest elev)
-    if len(best_elev_col) < 2:
-        return ([], [])
-    y_top, elev_top = best_elev_col[0][1], best_elev_col[0][2]
-    y_bot, elev_bot = best_elev_col[-1][1], best_elev_col[-1][2]
-    if abs(y_bot - y_top) < 20.0 or elev_top <= elev_bot:
+    valid_elev_cols: list[list[tuple[float, float, float]]] = []
+    for grp in col_groups:
+        if len(grp) < 2:
+            continue
+        sgrp = sorted(grp, key=lambda t: t[1])
+        # PDF Y increases downward -> top label elevation must exceed bottom label elevation
+        if abs(sgrp[-1][1] - sgrp[0][1]) >= 20.0 and sgrp[0][2] > sgrp[-1][2]:
+            valid_elev_cols.append(sgrp)
+
+    if not valid_elev_cols:
         return ([], [])
 
-    # 3. Extract the longest vector path inside the chart bounding box
-    chart_x0 = x_min_tick - 10.0
-    chart_x1 = x_max_tick + 30.0
+    # Prefer columns with most ticks, breaking ties toward leftmost grid axis
+    best_elev_col = max(valid_elev_cols, key=lambda g: (len(g), -g[0][0]))
+    y_top, elev_top = best_elev_col[0][1], best_elev_col[0][2]
+    y_bot, elev_bot = best_elev_col[-1][1], best_elev_col[-1][2]
+
+    # 3. Extract the longest diagonal/curve profile path inside the chart bounding box
     chart_y0 = y_top - 15.0
-    chart_y1 = best_kp_row[0][1] + 15.0
+    chart_y1 = kp_row_y + 15.0
 
     best_pts: list[tuple[float, float]] = []
     for d in page.get_drawings():
@@ -118,12 +133,18 @@ def _extract_vector_profile_from_page(
             continue
         if rect.y0 < chart_y0 - 30 or rect.y1 > chart_y1 + 30:
             continue
+        items = d.get("items", [])
         pts: list[tuple[float, float]] = []
-        for it in d.get("items", []):
+        diag_only = len(items) > 500  # Strip dense horizontal/vertical grid lines in AutoCAD compound paths
+        for it in items:
             kind = it[0]
             if kind == "l":
-                pts.append((float(it[1].x), float(it[1].y)))
-                pts.append((float(it[2].x), float(it[2].y)))
+                x1, y1 = float(it[1].x), float(it[1].y)
+                x2, y2 = float(it[2].x), float(it[2].y)
+                if diag_only and (abs(x2 - x1) <= 0.4 or abs(y2 - y1) <= 0.4):
+                    continue
+                pts.append((x1, y1))
+                pts.append((x2, y2))
             elif kind == "c":
                 pts.append((float(it[1].x), float(it[1].y)))
                 pts.append((float(it[4].x), float(it[4].y)))
@@ -141,6 +162,11 @@ def _extract_vector_profile_from_page(
     last_kp = None
     for x, y in sorted(best_pts, key=lambda p: p[0]):
         kp_m = kp_min_tick + (x - x_min_tick) * kp_slope
+        if kp_min_tick >= 0.0 and kp_m < 0.0:
+            if kp_m >= -25.0:
+                kp_m = 0.0
+            else:
+                continue
         elev_m = elev_top + (y - y_top) * elev_slope
         if last_kp is not None and abs(kp_m - last_kp) < 1.0:
             continue
@@ -155,6 +181,74 @@ def _extract_vector_profile_from_page(
         last_kp = kp_m
 
     return (points, [f"{filename}: Vektörel PDF grafiğinden {len(points)} profil noktası kalibre edildi."])
+
+
+def _extract_columnar_km_kot_table(
+    words: list[tuple], filename: str
+) -> list[ElevationPoint]:
+    """Extract ElevationPoints from columnar KM + KOT/İNDİRGENMİŞ KOT tables (headers top or bottom)."""
+    if not words:
+        return []
+
+    km_cols: list[tuple[float, float]] = []
+    kot_cols: list[tuple[float, float, int]] = []  # (x_c, y_c, priority)
+    for w in words:
+        txt = str(w[4]).strip().replace("İ", "i").replace("I", "ı").lower().replace("\u0307", "")
+        x_c = (w[0] + w[2]) * 0.5
+        y_c = (w[1] + w[3]) * 0.5
+        if txt in {"km", "kp"} or re.fullmatch(r"km\s*\(m\)", txt):
+            km_cols.append((x_c, y_c))
+        elif "indirgenmiş" in txt or "indirgenmis" in txt:
+            kot_cols.append((x_c, y_c, 2))
+        elif txt in {"kot", "elev", "elevasyon", "zemin"}:
+            kot_cols.append((x_c, y_c, 1))
+
+    if not km_cols or not kot_cols:
+        return []
+
+    best_km = km_cols[0]
+    best_kot = max(kot_cols, key=lambda c: (c[2], -abs(c[1] - best_km[1])))
+    if abs(best_kot[0] - best_km[0]) < 10.0:
+        return []
+
+    # Filter to table KM/KOT columns first so unrelated page labels cannot shift row baselines
+    table_words = [
+        ((w[0] + w[2]) * 0.5, (w[1] + w[3]) * 0.5, str(w[4]).strip())
+        for w in words
+        if abs((w[0] + w[2]) * 0.5 - best_km[0]) <= 28.0
+        or abs((w[0] + w[2]) * 0.5 - best_kot[0]) <= 28.0
+    ]
+    rows: list[list[tuple[float, float, str]]] = []
+    for xc, yc, txt in sorted(table_words, key=lambda it: it[1]):
+        if not rows or abs(yc - rows[-1][0][1]) > 4.0:
+            rows.append([(xc, yc, txt)])
+        else:
+            rows[-1].append((xc, yc, txt))
+
+    points: list[ElevationPoint] = []
+    for row in rows:
+        km_val: float | None = None
+        kot_val: float | None = None
+        for xc, _yc, txt in row:
+            if abs(xc - best_km[0]) <= 28.0:
+                val = parse_kp_to_m(txt) if "+" in txt else parse_number(txt)
+                if val is not None and 0.0 <= val <= 2_000_000.0:
+                    km_val = val
+            elif abs(xc - best_kot[0]) <= 28.0 and "+" not in txt:
+                val = parse_number(txt)
+                if val is not None and -200.0 <= val <= 4000.0:
+                    kot_val = val
+        if km_val is not None and kot_val is not None:
+            points.append(
+                ElevationPoint(
+                    kp_m=round(km_val, 3),
+                    ground_elev_m=round(kot_val, 3),
+                    source_file=filename,
+                    confidence=0.82,
+                )
+            )
+    points.sort(key=lambda p: p.kp_m)
+    return points
 
 
 def _extract_tabular_lines(text: str, filename: str) -> list[ElevationPoint]:
@@ -206,7 +300,7 @@ def _extract_some_curves_from_text(text: str) -> list[HorizontalCurve]:
 
 
 def _extract_metadata_from_text(
-    text: str, min_kp: float, max_kp: float
+    text: str, min_kp: float, max_kp: float, feature_text: str | None = None
 ) -> tuple[
     float | None,
     float | None,
@@ -285,7 +379,7 @@ def _extract_metadata_from_text(
 
     features: list[SpecialFeature] = []
     water_sources: list[WaterSourcePoint] = []
-    for line in text.splitlines():
+    for line in (feature_text if feature_text is not None else text).splitlines():
         cls_info = classify_feature_text(line)
         if not cls_info:
             continue
@@ -317,11 +411,12 @@ def parse_pdf_file(file_path: str | Path, original_name: str | None = None) -> P
     filename = original_name or path.name
 
     all_text_parts: list[str] = []
+    feature_text_parts: list[str] = []
     points: list[ElevationPoint] = []
     warnings: list[str] = []
     has_vector_pts = False
     has_ocr_pts = False
-    max_pages = 100
+    max_pages = 500
 
     with fitz.open(str(path)) as doc:
         if doc.is_encrypted:
@@ -345,6 +440,18 @@ def parse_pdf_file(file_path: str | Path, original_name: str | None = None) -> P
                     if not (w[0] > rect.width * 0.72 and w[1] > rect.height * 0.72 and len(txt) > 300)
                 ]
                 all_text_parts.append(txt)
+                word_tokens = [
+                    OcrToken(
+                        text=str(w[4]),
+                        confidence=0.88,
+                        x0=float(w[0]),
+                        y0=float(w[1]),
+                        x1=float(w[2]),
+                        y1=float(w[3]),
+                    )
+                    for w in filtered_words
+                ]
+                feature_text_parts.append(tokens_to_lines(word_tokens) if word_tokens else txt)
 
                 pts, warn = _extract_vector_profile_from_page(page, filename)
                 if len(pts) >= 2:
@@ -352,34 +459,32 @@ def parse_pdf_file(file_path: str | Path, original_name: str | None = None) -> P
                     warnings.extend(warn)
                     has_vector_pts = True
                 else:
-                    word_tokens = [
-                        OcrToken(
-                            text=str(w[4]),
-                            confidence=0.88,
-                            x0=float(w[0]),
-                            y0=float(w[1]),
-                            x1=float(w[2]),
-                            y1=float(w[3]),
-                        )
-                        for w in filtered_words
-                    ]
-                    sp_pts, _, _, _, _ = extract_profile_from_tokens(word_tokens, filename)
-                    if len(sp_pts) >= 2:
-                        points.extend(sp_pts)
+                    col_pts = _extract_columnar_km_kot_table(words, filename)
+                    if len(col_pts) >= 2:
+                        points.extend(col_pts)
                         has_vector_pts = True
                     else:
-                        tab_pts = _extract_tabular_lines(txt, filename)
-                        if tab_pts:
-                            points.extend(tab_pts)
+                        sp_pts, _, _, _, _ = extract_profile_from_tokens(word_tokens, filename)
+                        if len(sp_pts) >= 2:
+                            points.extend(sp_pts)
                             has_vector_pts = True
+                        else:
+                            tab_pts = _extract_tabular_lines(txt, filename)
+                            if tab_pts:
+                                points.extend(tab_pts)
+                                has_vector_pts = True
             else:
-                # Scanned PDF -> render & offline OCR (tiled if wide A1/A0)
-                pix = page.get_pixmap(dpi=220)
+                # Scanned PDF -> dynamic DPI scaling to cap A0/A1 page RAM, then offline OCR
+                rect = page.rect
+                est_px = max(1.0, (rect.width * 220.0 / 72.0) * (rect.height * 220.0 / 72.0))
+                render_dpi = 220 if est_px <= 36_000_000 else max(110, int(220.0 * math.sqrt(36_000_000.0 / est_px)))
+                pix = page.get_pixmap(dpi=render_dpi)
                 png_bytes = pix.tobytes("png")
                 if run_offline_ocr_on_image_bytes is not _DEFAULT_OCR_TEXT_FN:
                     ocr_text = run_offline_ocr_on_image_bytes(png_bytes)
                     if ocr_text:
                         all_text_parts.append(ocr_text)
+                        feature_text_parts.append(ocr_text)
                         tab_pts = _extract_tabular_lines(ocr_text, filename)
                         if tab_pts:
                             points.extend(tab_pts)
@@ -387,13 +492,15 @@ def parse_pdf_file(file_path: str | Path, original_name: str | None = None) -> P
                 else:
                     ocr_tokens, _eng, ocr_warn = run_offline_ocr_tokens(png_bytes)
                     if ocr_tokens:
-                        all_text_parts.append("\n".join(t.text for t in ocr_tokens))
+                        grouped_lines = tokens_to_lines(ocr_tokens)
+                        all_text_parts.append(grouped_lines)
+                        feature_text_parts.append(grouped_lines)
                         sp_pts, _, _, _, _ = extract_profile_from_tokens(ocr_tokens, filename)
                         if len(sp_pts) >= 2:
                             points.extend(sp_pts)
                             has_ocr_pts = True
                         else:
-                            tab_pts = _extract_tabular_lines("\n".join(t.text for t in ocr_tokens), filename)
+                            tab_pts = _extract_tabular_lines(grouped_lines, filename)
                             if tab_pts:
                                 points.extend(tab_pts)
                                 has_ocr_pts = True
@@ -410,6 +517,7 @@ def parse_pdf_file(file_path: str | Path, original_name: str | None = None) -> P
         parser_mode = "pdf_vector"
 
     combined_text = "\n".join(all_text_parts)
+    combined_feature_text = "\n".join(feature_text_parts) if feature_text_parts else combined_text
     if not points:
         warnings.append(
             f"{filename}: PDF içinden doğrudan KP-kot dizisi çıkarılamadı; doğrulama ekranında kontrol edin veya Excel/DXF yükleyin."
@@ -418,7 +526,7 @@ def parse_pdf_file(file_path: str | Path, original_name: str | None = None) -> P
     min_kp = min((p.kp_m for p in points), default=0.0)
     max_kp = max((p.kp_m for p in points), default=0.0)
     od_mm, smys_mpa, grade, design_p, wt_segs, cls_zones, feats, waters, meta_warns = _extract_metadata_from_text(
-        combined_text, min_kp, max_kp
+        combined_text, min_kp, max_kp, feature_text=combined_feature_text
     )
     warnings.extend(meta_warns)
     curves = _extract_some_curves_from_text(combined_text)

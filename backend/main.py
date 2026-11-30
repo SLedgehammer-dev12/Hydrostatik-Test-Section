@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import re
 import shutil
 import sys
 import tempfile
@@ -11,6 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 from section_engine.domain import (
     ElevationPoint,
@@ -41,6 +44,7 @@ from section_engine.exporters import (
 )
 from section_engine.parsers import SheetSummary, parse_and_merge_files
 from section_engine.parsers.dwg_dxf_parser import find_dwg2dxf_binary
+from section_engine.storage import ProjectStore
 from section_engine.updater import (
     check_for_updates,
     download_and_verify_update,
@@ -51,15 +55,21 @@ from section_engine.version import APP_NAME, APP_VERSION
 ROOT_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
 FRONTEND_DIST = ROOT_DIR / "frontend" / "dist"
 
+MAX_UPLOAD_FILES = 500
+MAX_SINGLE_FILE_BYTES = 512 * 1024 * 1024
+MAX_TOTAL_UPLOAD_BYTES = 2048 * 1024 * 1024
+_UPLOAD_CHUNK_BYTES = 1024 * 1024
+
 app = FastAPI(
     title="Hydrostatik Test Section API",
-    version="0.1.0",
+    version=APP_VERSION,
     description="Offline plan-profile reader and NGTL 5007 hydrostatic test sectioning engine",
 )
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://127.0.0.1:5173", "http://localhost:5173", "http://127.0.0.1:8090", "http://localhost:8090"],
+    allow_origin_regex=r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -284,6 +294,14 @@ def health() -> dict[str, Any]:
     }
 
 
+def _sanitize_upload_filename(orig_name: str, idx: int) -> str:
+    raw = Path(orig_name.replace("\\", "/")).name
+    cleaned = re.sub(r"[\x00-\x1f\x7f]", "", raw).strip()
+    if not cleaned or cleaned in (".", ".."):
+        return f"dosya_{idx}"
+    return cleaned
+
+
 @app.post("/api/parse", response_model=ParseResponse)
 async def parse_uploaded_files(
     files: list[UploadFile] = File(...),
@@ -291,22 +309,57 @@ async def parse_uploaded_files(
 ) -> ParseResponse:
     if not files:
         raise HTTPException(status_code=400, detail="En az bir pafta veya profil dosyası yükleyin.")
+    if len(files) > MAX_UPLOAD_FILES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Tek seferde en fazla {MAX_UPLOAD_FILES} dosya yüklenebilir.",
+        )
 
     tmp_paths: list[tuple[Path, str]] = []
+    total_bytes = 0
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
         for idx, up in enumerate(files):
             orig_name = up.filename or f"dosya_{idx}"
-            safe_name = Path(orig_name).name
-            dest = Path(tmpdir) / f"{idx:03d}_{safe_name}"
-            dest.write_bytes(await up.read())
+            safe_name = _sanitize_upload_filename(orig_name, idx)
+            dest = Path(tmpdir) / f"{idx:04d}_{safe_name}"
+            file_bytes = 0
+            try:
+                with dest.open("wb") as out_f:
+                    while True:
+                        chunk = await up.read(_UPLOAD_CHUNK_BYTES)
+                        if not chunk:
+                            break
+                        file_bytes += len(chunk)
+                        total_bytes += len(chunk)
+                        if file_bytes > MAX_SINGLE_FILE_BYTES:
+                            single_mb = MAX_SINGLE_FILE_BYTES // (1024 * 1024)
+                            raise HTTPException(
+                                status_code=413,
+                                detail=f"'{safe_name}' dosyası tekil {single_mb} MB sınırını aşıyor.",
+                            )
+                        if total_bytes > MAX_TOTAL_UPLOAD_BYTES:
+                            total_mb = MAX_TOTAL_UPLOAD_BYTES // (1024 * 1024)
+                            raise HTTPException(
+                                status_code=413,
+                                detail=f"Toplam yükleme boyutu {total_mb} MB sınırını aşıyor.",
+                            )
+                        out_f.write(chunk)
+            finally:
+                await up.close()
             tmp_paths.append((dest, orig_name))
 
         try:
-            profile, summaries = parse_and_merge_files(tmp_paths, project_name=project_name)
+            profile, summaries = await run_in_threadpool(
+                parse_and_merge_files, tmp_paths, project_name=project_name
+            )
+        except HTTPException:
+            raise
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except RuntimeError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=f"Dosya okunamadı: {exc}") from exc
 
     return ParseResponse(
         profile=profile,
@@ -338,65 +391,81 @@ def load_demo_profile() -> ParseResponse:
     )
 
 
+def _run_or_http_error(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @app.post("/api/optimize", response_model=SectioningPlanResult)
 def optimize(req: OptimizeRequest) -> SectioningPlanResult:
-    return optimize_sections(req.profile, req.policy)
+    return _run_or_http_error(optimize_sections, req.profile, req.policy)
 
 
 @app.post("/api/evaluate", response_model=SectioningPlanResult)
 def evaluate(req: EvaluateRequest) -> SectioningPlanResult:
-    return evaluate_custom_splits(req.profile, req.split_kps, req.policy)
+    return _run_or_http_error(evaluate_custom_splits, req.profile, req.split_kps, req.policy)
 
 
 @app.post("/api/export/excel")
 def export_excel(req: ExportRequest) -> Response:
-    content = export_excel_bytes(req.profile, req.plan)
+    content = _run_or_http_error(export_excel_bytes, req.profile, req.plan)
+    slug = _safe_filename_slug(req.plan.project_name, "hidrostatik_test")
     return Response(
         content=content,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": 'attachment; filename="hidrostatik_test_bolumleri.xlsx"'},
+        headers={"Content-Disposition": f'attachment; filename="{slug}_bolumler.xlsx"'},
     )
 
 
 @app.post("/api/export/pdf")
 def export_pdf(req: ExportRequest) -> Response:
-    content = export_pdf_bytes(req.profile, req.plan)
+    content = _run_or_http_error(export_pdf_bytes, req.profile, req.plan)
+    slug = _safe_filename_slug(req.plan.project_name, "hidrostatik_test")
     return Response(
         content=content,
         media_type="application/pdf",
-        headers={"Content-Disposition": 'attachment; filename="hidrostatik_test_profil_paftasi.pdf"'},
+        headers={"Content-Disposition": f'attachment; filename="{slug}_profil_paftasi.pdf"'},
     )
 
 
 @app.post("/api/export/detailed-report")
 def export_detailed_report(req: ExportRequest) -> Response:
-    content = export_detailed_report_pdf_bytes(req.profile, req.plan, metadata=req.report_meta)
+    content = _run_or_http_error(
+        export_detailed_report_pdf_bytes, req.profile, req.plan, metadata=req.report_meta
+    )
+    slug = _safe_filename_slug(req.plan.project_name, "hidrostatik_test")
     return Response(
         content=content,
         media_type="application/pdf",
         headers={
-            "Content-Disposition": 'attachment; filename="hidrostatik_test_detayli_hesap_raporu.pdf"'
+            "Content-Disposition": f'attachment; filename="{slug}_detayli_hesap_raporu.pdf"'
         },
     )
 
 
 @app.post("/api/export/dxf")
 def export_dxf(req: ExportRequest) -> Response:
-    content = export_dxf_bytes(req.profile, req.plan)
+    content = _run_or_http_error(export_dxf_bytes, req.profile, req.plan)
+    slug = _safe_filename_slug(req.plan.project_name, "hidrostatik_test")
     return Response(
         content=content,
         media_type="application/dxf",
-        headers={"Content-Disposition": 'attachment; filename="hidrostatik_test_bolumleri.dxf"'},
+        headers={"Content-Disposition": f'attachment; filename="{slug}_bolumler.dxf"'},
     )
 
 
 @app.post("/api/export/hydro-json")
 def export_hydro_json(req: ExportRequest) -> Response:
-    content = export_hydro_sessions_json_bytes(req.profile, req.plan)
+    content = _run_or_http_error(export_hydro_sessions_json_bytes, req.profile, req.plan)
+    slug = _safe_filename_slug(req.plan.project_name, "hidrostatik_test")
     return Response(
         content=content,
         media_type="application/json",
-        headers={"Content-Disposition": 'attachment; filename="hydro_test_sessions.json"'},
+        headers={"Content-Disposition": f'attachment; filename="{slug}_hydro_sessions.json"'},
     )
 
 
@@ -407,33 +476,154 @@ def get_turkey_locations() -> dict[str, Any]:
 
 @app.post("/api/export/kmz-preview")
 def export_kmz_preview(req: KmzPreviewRequest) -> dict[str, Any]:
-    return preview_kmz_coordinates(req.profile, req.crs_config)
+    return _run_or_http_error(preview_kmz_coordinates, req.profile, req.crs_config)
 
 
 @app.post("/api/export/kmz")
 def export_kmz(req: ExportRequest) -> Response:
-    try:
-        content = export_kmz_bytes(req.profile, req.plan, req.crs_config)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    content = _run_or_http_error(export_kmz_bytes, req.profile, req.plan, req.crs_config)
+    slug = _safe_filename_slug(req.plan.project_name, "hidrostatik_test")
     return Response(
         content=content,
         media_type="application/vnd.google-earth.kmz",
-        headers={"Content-Disposition": 'attachment; filename="hidrostatik_test_guzergah.kmz"'},
+        headers={"Content-Disposition": f'attachment; filename="{slug}_guzergah.kmz"'},
     )
 
 
 @app.post("/api/export/geojson")
 def export_geojson(req: ExportRequest) -> Response:
-    try:
-        content = export_geojson_bytes(req.profile, req.plan, req.crs_config)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    content = _run_or_http_error(export_geojson_bytes, req.profile, req.plan, req.crs_config)
+    slug = _safe_filename_slug(req.plan.project_name, "hidrostatik_test")
     return Response(
         content=content,
         media_type="application/geo+json",
-        headers={"Content-Disposition": 'attachment; filename="hidrostatik_test_guzergah.geojson"'},
+        headers={"Content-Disposition": f'attachment; filename="{slug}_guzergah.geojson"'},
     )
+
+
+_project_store: ProjectStore | None = None
+
+
+def get_project_store() -> ProjectStore:
+    global _project_store
+    if _project_store is None:
+        _project_store = ProjectStore()
+    return _project_store
+
+
+def _safe_filename_slug(name: str, fallback: str = "proje") -> str:
+    tr_map = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")
+    ascii_name = name.translate(tr_map)
+    slug = re.sub(r"[^a-zA-Z0-9._-]+", "_", ascii_name).strip("_.")
+    return slug[:80] or fallback
+
+
+class ProjectSaveRequest(BaseModel):
+    project_id: str | None = None
+    name: str
+    note: str = ""
+    payload: dict[str, Any]
+
+
+class AutosaveRequest(BaseModel):
+    project_id: str | None = None
+    project_name: str
+    payload: dict[str, Any]
+
+
+class ProjectImportRequest(BaseModel):
+    bundle: dict[str, Any]
+
+
+@app.get("/api/projects")
+def api_list_projects() -> dict[str, Any]:
+    return {"projects": get_project_store().list_projects()}
+
+
+@app.post("/api/projects")
+def api_save_project(req: ProjectSaveRequest) -> dict[str, Any]:
+    store = get_project_store()
+    try:
+        return store.save_project(
+            req.name,
+            req.payload,
+            project_id=req.project_id,
+            note=req.note,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/projects/import")
+def api_import_project(req: ProjectImportRequest) -> dict[str, Any]:
+    try:
+        return get_project_store().import_bundle(req.bundle)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/projects/{project_id}")
+def api_get_project(project_id: str) -> dict[str, Any]:
+    try:
+        return get_project_store().get_project(project_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/projects/{project_id}/revisions/{revision_no}")
+def api_get_project_revision(project_id: str, revision_no: int) -> dict[str, Any]:
+    try:
+        return get_project_store().get_project(project_id, revision_no=revision_no)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.delete("/api/projects/{project_id}")
+def api_delete_project(project_id: str) -> dict[str, Any]:
+    deleted = get_project_store().delete_project(project_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Proje bulunamadı: {project_id}")
+    return {"deleted": True, "id": project_id}
+
+
+@app.get("/api/projects/{project_id}/export")
+def api_export_project_bundle(project_id: str, revision_no: int | None = None) -> Response:
+    try:
+        bundle = get_project_store().export_bundle(project_id, revision_no=revision_no)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    slug = _safe_filename_slug(str(bundle.get("project_name") or "proje"))
+    raw_bytes = json.dumps(bundle, ensure_ascii=False, indent=2).encode("utf-8")
+    return Response(
+        content=raw_bytes,
+        media_type="application/json",
+        headers={"Content-Disposition": f'attachment; filename="{slug}.hydroproj.json"'},
+    )
+
+
+@app.get("/api/autosave")
+def api_get_autosave() -> dict[str, Any]:
+    return {"autosave": get_project_store().get_autosave()}
+
+
+@app.put("/api/autosave")
+def api_save_autosave(req: AutosaveRequest) -> dict[str, Any]:
+    try:
+        return get_project_store().save_autosave(
+            req.project_name,
+            req.payload,
+            project_id=req.project_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/autosave")
+def api_clear_autosave() -> dict[str, Any]:
+    get_project_store().clear_autosave()
+    return {"cleared": True}
 
 
 class UpdateDownloadRequest(BaseModel):
@@ -470,13 +660,15 @@ def api_open_update(req: UpdateOpenRequest) -> dict[str, Any]:
 
 
 if FRONTEND_DIST.exists():
-    assets_dir = FRONTEND_DIST / "assets"
+    _FRONTEND_DIST_ROOT = FRONTEND_DIST.resolve()
+    assets_dir = _FRONTEND_DIST_ROOT / "assets"
     if assets_dir.exists():
         app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
 
     @app.get("/{full_path:path}")
     def serve_spa(full_path: str):
-        candidate = FRONTEND_DIST / full_path
-        if full_path and candidate.is_file():
-            return FileResponse(candidate)
-        return FileResponse(FRONTEND_DIST / "index.html")
+        if full_path:
+            candidate = (_FRONTEND_DIST_ROOT / full_path).resolve()
+            if candidate.is_relative_to(_FRONTEND_DIST_ROOT) and candidate.is_file():
+                return FileResponse(candidate)
+        return FileResponse(_FRONTEND_DIST_ROOT / "index.html")
