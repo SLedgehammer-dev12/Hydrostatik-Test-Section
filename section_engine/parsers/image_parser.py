@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import re
 import tempfile
 from pathlib import Path
@@ -19,15 +20,28 @@ from .common import (
 )
 
 
+_RAPID_OCR_ENGINE = None
+
+
+def _get_rapid_ocr_engine():
+    global _RAPID_OCR_ENGINE
+    if _RAPID_OCR_ENGINE is None:
+        from rapidocr_onnxruntime import RapidOCR
+
+        _RAPID_OCR_ENGINE = RapidOCR()
+    return _RAPID_OCR_ENGINE
+
+
 def run_offline_ocr_on_image_bytes(image_bytes: bytes) -> str:
-    """Run local offline OCR using macOS Vision (ocrmac) or Tesseract."""
-    with tempfile.NamedTemporaryFile(suffix=".png", delete=True) as tmp:
-        tmp.write(image_bytes)
-        tmp.flush()
+    """Run local offline OCR using macOS Vision, RapidOCR (Windows/Linux), or Tesseract."""
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+        tmp_img = Path(tmpdir) / "page.png"
+        tmp_img.write_bytes(image_bytes)
+
         try:
             from ocrmac import ocrmac
 
-            annotations = ocrmac.OCR(tmp.name, language_preference=["tr-TR", "en-US"]).recognize()
+            annotations = ocrmac.OCR(str(tmp_img), language_preference=["tr-TR", "en-US"]).recognize()
             # annotations: list of (text, confidence, bbox)
             lines = [str(item[0]) for item in annotations if item and item[0]]
             if lines:
@@ -36,11 +50,21 @@ def run_offline_ocr_on_image_bytes(image_bytes: bytes) -> str:
             pass
 
         try:
+            engine = _get_rapid_ocr_engine()
+            result, _ = engine(str(tmp_img))
+            if result:
+                lines = [str(item[1]).strip() for item in result if item and len(item) >= 2 and str(item[1]).strip()]
+                if lines:
+                    return "\n".join(lines)
+        except Exception:
+            pass
+
+        try:
             import pytesseract
             from PIL import Image
 
-            img = Image.open(tmp.name)
-            return pytesseract.image_to_string(img, lang="tur+eng")
+            with Image.open(io.BytesIO(image_bytes)) as img:
+                return pytesseract.image_to_string(img, lang="tur+eng")
         except Exception:
             return ""
 

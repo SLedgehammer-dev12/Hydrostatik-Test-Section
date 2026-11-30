@@ -306,3 +306,60 @@ def test_populate_3d_alignment_tangent_and_circular_arc():
     assert aligned[-1].plan_z_m == pytest.approx(500.0, abs=0.2)
 
 
+def test_find_dwg2dxf_binary_checks_meipass_bin(tmp_path: pathlib.Path, monkeypatch):
+    import sys
+    from section_engine.parsers import dwg_dxf_parser
+
+    meipass = tmp_path / "meipass"
+    bin_dir = meipass / "bin"
+    bin_dir.mkdir(parents=True)
+    exe_name = "dwg2dxf.exe" if dwg_dxf_parser.os.name == "nt" else "dwg2dxf"
+    fake_bin = bin_dir / exe_name
+    fake_bin.write_bytes(b"binary")
+    fake_bin.chmod(0o755)
+
+    monkeypatch.setattr(sys, "_MEIPASS", str(meipass), raising=False)
+    monkeypatch.setattr(dwg_dxf_parser.shutil, "which", lambda _name: None)
+
+    found = dwg_dxf_parser.find_dwg2dxf_binary()
+    assert found == str(fake_bin)
+
+
+def test_run_offline_ocr_cascade_falls_back_to_rapidocr(monkeypatch):
+    import builtins
+    import sys
+    import types
+    from PIL import Image
+    import io
+    from section_engine.parsers import image_parser
+
+    img = Image.new("RGB", (40, 20), color="white")
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    png_bytes = buf.getvalue()
+
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name == "ocrmac":
+            raise ImportError("no ocrmac on windows")
+        return real_import(name, *args, **kwargs)
+
+    fake_rapid = types.ModuleType("rapidocr_onnxruntime")
+
+    class DummyRapidOCR:
+        def __call__(self, img_path):
+            assert pathlib.Path(img_path).is_file()
+            return ([[None, "KP 0+500 Kot 124.5", 0.98], [None, "12\"", 0.95]], [0.01])
+
+    fake_rapid.RapidOCR = DummyRapidOCR
+    monkeypatch.setattr(image_parser, "_RAPID_OCR_ENGINE", None)
+    monkeypatch.setitem(sys.modules, "rapidocr_onnxruntime", fake_rapid)
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+
+    text = image_parser.run_offline_ocr_on_image_bytes(png_bytes)
+    assert "KP 0+500 Kot 124.5" in text
+    assert '12"' in text
+
+
+

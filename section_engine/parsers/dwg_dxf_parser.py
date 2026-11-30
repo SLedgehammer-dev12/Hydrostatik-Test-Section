@@ -4,6 +4,7 @@ import collections
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -35,14 +36,45 @@ from .common import (
 
 def find_dwg2dxf_binary() -> str | None:
     """Locate local dwg2dxf converter (LibreDWG) without external network."""
-    candidates = [
+    exe_names = ("dwg2dxf.exe", "dwg2dxf") if os.name == "nt" else ("dwg2dxf",)
+    search_dirs: list[Path] = []
+
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        search_dirs.append(Path(meipass) / "bin")
+        search_dirs.append(Path(meipass))
+
+    exe_dir = Path(sys.executable).resolve().parent
+    search_dirs.append(exe_dir / "bin")
+    search_dirs.append(exe_dir)
+
+    repo_root = Path(__file__).resolve().parents[2]
+    search_dirs.append(repo_root / "bundled_bin")
+
+    for directory in search_dirs:
+        for exe_name in exe_names:
+            cand = directory / exe_name
+            if cand.is_file() and (os.name == "nt" or os.access(cand, os.X_OK)):
+                return str(cand)
+
+    candidates: list[str | None] = [
         shutil.which("dwg2dxf"),
+        shutil.which("dwg2dxf.exe"),
         "/Users/macbook/.local/bin/dwg2dxf",
         "/usr/local/bin/dwg2dxf",
         "/opt/homebrew/bin/dwg2dxf",
     ]
+    if os.name == "nt":
+        for env_key in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+            base = os.environ.get(env_key)
+            if base:
+                candidates.append(str(Path(base) / "LibreDWG" / "dwg2dxf.exe"))
+                candidates.append(str(Path(base) / "LibreDWG" / "bin" / "dwg2dxf.exe"))
+        candidates.append(r"C:\LibreDWG\dwg2dxf.exe")
+        candidates.append(r"C:\LibreDWG\bin\dwg2dxf.exe")
+
     for cand in candidates:
-        if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
+        if cand and os.path.isfile(cand) and (os.name == "nt" or os.access(cand, os.X_OK)):
             return cand
     return None
 
@@ -55,15 +87,24 @@ def _convert_dwg_to_dxf(dwg_path: Path, tmp_dir: Path) -> Path:
             "Alternatif olarak dosyayı AutoCAD/QCAD ile .DXF olarak kaydedip yükleyebilirsiniz."
         )
     out_dxf = tmp_dir / f"{dwg_path.stem}.dxf"
+    run_kwargs: dict[str, object] = {
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": 60,
+        "cwd": str(Path(binary).resolve().parent),
+    }
+    if os.name == "nt":
+        run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+
     proc = subprocess.run(
         [binary, "-o", str(out_dxf), str(dwg_path)],
-        capture_output=True,
-        text=True,
-        timeout=60,
+        **run_kwargs,  # type: ignore[arg-type]
     )
     if not out_dxf.exists() or out_dxf.stat().st_size == 0:
         raise RuntimeError(
-            f"DWG->DXF dönüşümü başarısız ({dwg_path.name}): {proc.stderr.strip() or proc.stdout.strip()}"
+            f"DWG->DXF dönüşümü başarısız ({dwg_path.name}): {(proc.stderr or proc.stdout or '').strip()}"
         )
     return out_dxf
 

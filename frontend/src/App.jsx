@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { Upload, CheckCircle2, AlertCircle, Sliders, Activity, Download } from 'lucide-react';
+import { Upload, CheckCircle2, AlertCircle, Sliders, Activity, Download, RefreshCw } from 'lucide-react';
 import ValidationPanel from './components/ValidationPanel.jsx';
 import InteractiveProfileChart from './components/InteractiveProfileChart.jsx';
 import Pipeline3DViewer from './components/Pipeline3DViewer.jsx';
 import ExportPanel from './components/ExportPanel.jsx';
+import UpdateModal from './components/UpdateModal.jsx';
 import { formatKp, fmtNum } from './utils/formatters.js';
 
 const DEFAULT_POLICY = {
@@ -43,6 +44,7 @@ export default function App() {
   const [lockedSplits, setLockedSplits] = useState([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
 
   useEffect(() => {
     fetch('/api/health')
@@ -253,8 +255,17 @@ export default function App() {
         </div>
         <div className="status-badges">
           <span className="badge ok">Yerel / Offline</span>
+          <span className="badge">v{health?.version || '1.0.0'}</span>
           {health?.dwg2dxf && <span className="badge">DWG Hazır</span>}
           {health?.ocr_engine && health.ocr_engine !== 'none' && <span className="badge">OCR: {health.ocr_engine}</span>}
+          <button
+            type="button"
+            className="btn-topbar"
+            onClick={() => setUpdateModalOpen(true)}
+          >
+            <RefreshCw size={13} />
+            Güncelleme Kontrol Et
+          </button>
         </div>
       </header>
 
@@ -498,6 +509,12 @@ export default function App() {
           </div>
         </div>
       )}
+
+      <UpdateModal
+        open={updateModalOpen}
+        onClose={() => setUpdateModalOpen(false)}
+        currentVersion={health?.version || '1.0.0'}
+      />
     </div>
   );
 }

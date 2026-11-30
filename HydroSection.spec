@@ -5,7 +5,7 @@ import pathlib
 import re
 import sys
 
-from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules
 
 ROOT = pathlib.Path(SPECPATH).resolve()
 ver_text = (ROOT / "section_engine" / "version.py").read_text(encoding="utf-8")
@@ -16,6 +16,7 @@ frontend_dist = ROOT / "frontend" / "dist"
 if not (frontend_dist / "index.html").is_file():
     raise SystemExit("frontend/dist/index.html bulunamadi; once 'cd frontend && npm run build' calistirin.")
 
+binaries = []
 datas = [
     (str(frontend_dist), "frontend/dist"),
     (str(ROOT / "section_engine" / "data" / "turkey_locations.json"), "section_engine/data"),
@@ -38,6 +39,7 @@ hiddenimports = (
         "python_multipart",
         "ezdxf",
         "fitz",
+        "pymupdf",
         "pypdf",
         "openpyxl",
         "xlrd",
@@ -49,13 +51,37 @@ hiddenimports = (
     ]
 )
 
+for pkg in ("pymupdf", "fitz"):
+    try:
+        pkg_datas, pkg_bins, pkg_hidden = collect_all(pkg)
+        datas += pkg_datas
+        binaries += pkg_bins
+        hiddenimports += pkg_hidden
+    except Exception:
+        pass
+
 if sys.platform == "darwin":
     hiddenimports += ["ocrmac"]
+elif sys.platform == "win32":
+    for pkg in ("rapidocr_onnxruntime", "onnxruntime"):
+        try:
+            pkg_datas, pkg_bins, pkg_hidden = collect_all(pkg)
+            datas += pkg_datas
+            binaries += pkg_bins
+            hiddenimports += pkg_hidden
+        except Exception:
+            pass
+
+bundled_bin_dir = ROOT / "bundled_bin"
+if bundled_bin_dir.is_dir():
+    for item in bundled_bin_dir.iterdir():
+        if item.is_file():
+            binaries.append((str(item), "bin"))
 
 a = Analysis(
     [str(ROOT / "run_app.py")],
     pathex=[str(ROOT)],
-    binaries=[],
+    binaries=binaries,
     datas=datas,
     hiddenimports=list(dict.fromkeys(hiddenimports)),
     hookspath=[],

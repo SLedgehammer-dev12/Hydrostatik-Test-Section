@@ -298,30 +298,31 @@ def parse_pdf_file(file_path: str | Path, original_name: str | None = None) -> P
     """Parse vector or scanned PDF plan-profile sheets (offline OCR fallback)."""
     path = Path(file_path)
     filename = original_name or path.name
-    doc = fitz.open(str(path))
-    if doc.is_encrypted:
-        raise ValueError(f"Şifreli PDF okunamadı: {filename}")
 
     all_text_parts: list[str] = []
     vector_points: list[ElevationPoint] = []
     warnings: list[str] = []
     parser_mode = "pdf_vector"
 
-    for page_idx in range(min(len(doc), 15)):
-        page = doc[page_idx]
-        txt = page.get_text("text") or ""
-        if len(txt.strip()) >= 40:
-            all_text_parts.append(txt)
-            pts, warn = _extract_vector_profile_from_page(page, filename)
-            vector_points.extend(pts)
-            warnings.extend(warn)
-        else:
-            # Scanned PDF -> render & offline OCR
-            parser_mode = "pdf_ocr"
-            pix = page.get_pixmap(dpi=220)
-            ocr_text = run_offline_ocr_on_image_bytes(pix.tobytes("png"))
-            if ocr_text:
-                all_text_parts.append(ocr_text)
+    with fitz.open(str(path)) as doc:
+        if doc.is_encrypted:
+            raise ValueError(f"Şifreli PDF okunamadı: {filename}")
+
+        for page_idx in range(min(len(doc), 15)):
+            page = doc[page_idx]
+            txt = page.get_text("text") or ""
+            if len(txt.strip()) >= 40:
+                all_text_parts.append(txt)
+                pts, warn = _extract_vector_profile_from_page(page, filename)
+                vector_points.extend(pts)
+                warnings.extend(warn)
+            else:
+                # Scanned PDF -> render & offline OCR
+                parser_mode = "pdf_ocr"
+                pix = page.get_pixmap(dpi=220)
+                ocr_text = run_offline_ocr_on_image_bytes(pix.tobytes("png"))
+                if ocr_text:
+                    all_text_parts.append(ocr_text)
 
     combined_text = "\n".join(all_text_parts)
     points = vector_points

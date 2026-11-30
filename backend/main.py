@@ -40,6 +40,12 @@ from section_engine.exporters import (
 )
 from section_engine.parsers import SheetSummary, parse_and_merge_files
 from section_engine.parsers.dwg_dxf_parser import find_dwg2dxf_binary
+from section_engine.updater import (
+    check_for_updates,
+    download_and_verify_update,
+    open_downloaded_update,
+)
+from section_engine.version import APP_NAME, APP_VERSION
 
 ROOT_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
 FRONTEND_DIST = ROOT_DIR / "frontend" / "dist"
@@ -250,8 +256,13 @@ def health() -> dict[str, Any]:
 
         ocr_engine = "macos_vision"
     except Exception:
-        if shutil.which("tesseract"):
-            ocr_engine = "tesseract"
+        try:
+            import rapidocr_onnxruntime  # noqa: F401
+
+            ocr_engine = "rapidocr"
+        except Exception:
+            if shutil.which("tesseract"):
+                ocr_engine = "tesseract"
 
     coolprop_ok = False
     try:
@@ -263,6 +274,8 @@ def health() -> dict[str, Any]:
 
     return {
         "status": "ok",
+        "app_name": APP_NAME,
+        "version": APP_VERSION,
         "offline": True,
         "dwg2dxf": find_dwg2dxf_binary() is not None,
         "ocr_engine": ocr_engine,
@@ -279,7 +292,7 @@ async def parse_uploaded_files(
         raise HTTPException(status_code=400, detail="En az bir pafta veya profil dosyası yükleyin.")
 
     tmp_paths: list[tuple[Path, str]] = []
-    with tempfile.TemporaryDirectory() as tmpdir:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
         for idx, up in enumerate(files):
             orig_name = up.filename or f"dosya_{idx}"
             safe_name = Path(orig_name).name
@@ -407,6 +420,39 @@ def export_kmz(req: ExportRequest) -> Response:
         media_type="application/vnd.google-earth.kmz",
         headers={"Content-Disposition": 'attachment; filename="hidrostatik_test_guzergah.kmz"'},
     )
+
+
+class UpdateDownloadRequest(BaseModel):
+    download_url: str
+    asset_name: str
+    sha256_url: str | None = None
+
+
+class UpdateOpenRequest(BaseModel):
+    file_path: str
+
+
+@app.get("/api/updates/check")
+def api_check_updates() -> dict[str, Any]:
+    return check_for_updates()
+
+
+@app.post("/api/updates/download")
+def api_download_update(req: UpdateDownloadRequest) -> dict[str, Any]:
+    try:
+        return download_and_verify_update(req.download_url, req.asset_name, req.sha256_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Güncelleme indirilemedi: {exc}") from exc
+
+
+@app.post("/api/updates/open")
+def api_open_update(req: UpdateOpenRequest) -> dict[str, Any]:
+    try:
+        return open_downloaded_update(req.file_path)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 if FRONTEND_DIST.exists():
