@@ -158,7 +158,7 @@ jobs:
   build-macos:
     name: macOS Apple Silicon M1+ (.dmg arm64)
     needs: [version_gate, test]
-    runs-on: macos-14
+    runs-on: macos-latest
     timeout-minutes: 45
 
     steps:
