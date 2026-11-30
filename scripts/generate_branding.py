@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -13,6 +14,10 @@ ROOT = Path(__file__).resolve().parent.parent
 ASSETS_DIR = ROOT / "assets" / "icons"
 PUBLIC_DIR = ROOT / "frontend" / "public"
 APP_BUNDLE = ROOT / "HydroSection.app"
+
+_VER_TEXT = (ROOT / "section_engine" / "version.py").read_text(encoding="utf-8")
+_VER_MATCH = re.search(r'^APP_VERSION\s*=\s*"([^"]+)"', _VER_TEXT, re.M)
+APP_VERSION = _VER_MATCH.group(1) if _VER_MATCH else "1.2.0"
 
 SVG_CONTENT = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <defs>
@@ -221,20 +226,20 @@ def _build_macos_app_bundle(icns_path: Path) -> None:
 
     shutil.copy2(icns_path, res_dir / "HydroSection.icns")
 
-    info_plist = """<?xml version="1.0" encoding="UTF-8"?>
+    info_plist = f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>CFBundleName</key>
   <string>HydroSection</string>
   <key>CFBundleDisplayName</key>
-  <string>HydroSection</string>
+  <string>HydroSection v{APP_VERSION}</string>
   <key>CFBundleIdentifier</key>
-  <string>com.hydrosection.ngtl5007</string>
+  <string>com.sledgehammer.hydrosection</string>
   <key>CFBundleVersion</key>
-  <string>0.1.0</string>
+  <string>{APP_VERSION}</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.1.0</string>
+  <string>{APP_VERSION}</string>
   <key>CFBundleExecutable</key>
   <string>HydroSection</string>
   <key>CFBundleIconFile</key>
@@ -242,7 +247,7 @@ def _build_macos_app_bundle(icns_path: Path) -> None:
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>LSMinimumSystemVersion</key>
-  <string>11.0</string>
+  <string>12.0</string>
   <key>NSHighResolutionCapable</key>
   <true/>
 </dict>
@@ -255,7 +260,7 @@ def _build_macos_app_bundle(icns_path: Path) -> None:
 set -euo pipefail
 PROJECT_DIR="{ROOT}"
 cd "$PROJECT_DIR"
-export PATH="/Users/macbook/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 
 if curl -sf "http://127.0.0.1:8090/api/health" >/dev/null 2>&1; then
   open "http://127.0.0.1:8090"
@@ -263,7 +268,7 @@ if curl -sf "http://127.0.0.1:8090/api/health" >/dev/null 2>&1; then
 fi
 
 LOG_FILE="${{TMPDIR:-/tmp}}/hydrosection.log"
-PYTHON_BIN="$(command -v python3 || echo /Library/Frameworks/Python.framework/Versions/3.13/bin/python3)"
+PYTHON_BIN="$(command -v python3 || echo /usr/bin/python3)"
 nohup "$PYTHON_BIN" "$PROJECT_DIR/run_app.py" --no-browser --port 8090 > "$LOG_FILE" 2>&1 &
 
 for _ in {{1..30}}; do

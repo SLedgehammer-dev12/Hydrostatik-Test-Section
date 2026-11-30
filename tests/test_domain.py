@@ -386,11 +386,19 @@ def test_real_all_dwg_files_optimize_multiple_sections():
         pytest.skip("Full BOTAŞ DWG set not present")
 
     profile, _ = parse_and_merge_files([(p, p.name) for p in dwgs], project_name="Full DWG")
-    plan = optimize_sections(profile, SectioningPolicy())
+    assert profile.od_mm == pytest.approx(1219.2)
+
+    # With default X60 (415 MPa) fallback on 48" thin-wall pipe, steep crossing buffers require relaxing crossing header buffer
+    plan = optimize_sections(profile, SectioningPolicy(forbid_header_in_crossings=False))
     assert plan.section_count >= 2
     assert plan.feasible_all is True
     assert plan.total_length_m == pytest.approx(profile.max_kp_m - profile.min_kp_m, abs=0.1)
     assert plan.split_kps[-1] == pytest.approx(profile.max_kp_m, abs=0.01)
+
+    # With API 5L X70 (485 MPa) for 48" 75-bar mainline, default policy solves fully feasible sections
+    plan_x70 = optimize_sections(profile.model_copy(update={"smys_mpa": 485.0}), SectioningPolicy())
+    assert plan_x70.section_count >= 2
+    assert plan_x70.feasible_all is True
 
 
 def test_v110_local_smys_class_coverage_overlapping_wt_and_field_metrics():
@@ -427,13 +435,27 @@ def test_v110_local_smys_class_coverage_overlapping_wt_and_field_metrics():
     assert sec_cons.infeasibility_causes
     assert any(w.end_kp_m == pytest.approx(2200.0, abs=0.1) and w.wall_thickness_mm == pytest.approx(12.7) for w in sec_cons.wt_breakdown)
 
-    # Without overlap into the valley floor, heavy wall covers the valley and local_smys_check passes!
-    prof_local = prof.model_copy(
+    # Boundary transition at KP 2500 (elev 107.5m -> P_loc=112.61 bar > 112.33 bar) must be caught on 5.5 mm
+    prof_boundary_fail = prof.model_copy(
         update={
             "wt_segments": [
                 WallThicknessSegment(start_kp_m=0.0, end_kp_m=1500.0, wall_thickness_mm=5.5),
                 WallThicknessSegment(start_kp_m=1500.0, end_kp_m=2500.0, wall_thickness_mm=12.7),
                 WallThicknessSegment(start_kp_m=2500.0, end_kp_m=4000.0, wall_thickness_mm=5.5),
+            ]
+        }
+    )
+    sec_boundary = evaluate_section(prof_boundary_fail, 0.0, 4000.0, SectioningPolicy(local_smys_check=True))
+    assert sec_boundary.feasible is False
+    assert sec_boundary.limiting_wt_mm == pytest.approx(5.5)
+
+    # When heavy wall covers the valley out to 2600m (elev 119m -> P_loc < 112.33 bar), local_smys_check passes!
+    prof_local = prof.model_copy(
+        update={
+            "wt_segments": [
+                WallThicknessSegment(start_kp_m=0.0, end_kp_m=1500.0, wall_thickness_mm=5.5),
+                WallThicknessSegment(start_kp_m=1500.0, end_kp_m=2600.0, wall_thickness_mm=12.7),
+                WallThicknessSegment(start_kp_m=2600.0, end_kp_m=4000.0, wall_thickness_mm=5.5),
             ]
         }
     )
@@ -459,6 +481,123 @@ def test_v110_local_smys_class_coverage_overlapping_wt_and_field_metrics():
     assert flat_plan.section_count == 3
     assert flat_plan.cascade_reusable_m3 > 0.0
     assert flat_plan.net_water_demand_m3 < flat_plan.total_volume_m3
+
+
+def test_phase1_domain_optimizer_geodesy_regressions():
+    import time
+    from section_engine.domain.geodesy import detect_coordinate_anomalies, tm_to_wgs84
+    from section_engine.domain.optimizer import _generate_candidates_for_span
+
+    # 1. Zero-length evaluate_section guard must not raise ValueError
+    p_zero = PipelineProfile(
+        od_mm=406.4,
+        default_wall_thickness_mm=10.0,
+        smys_mpa=415.0,
+        design_pressure_bar=75.0,
+        points=[ElevationPoint(kp_m=100.0, ground_elev_m=50.0)],
+    )
+    sec_zero = evaluate_section(p_zero, 100.0, 100.0, SectioningPolicy())
+    assert sec_zero.length_m == 0.0
+    assert sec_zero.limiting_wt_mm == 10.0
+
+    # 2. Candidate cap (e.g. 250 interior points) must span the full [0, span_end] range and keep water sources
+    pts_250 = [ElevationPoint(kp_m=float(i * 100), ground_elev_m=100.0) for i in range(251)]
+    prof_250 = PipelineProfile(
+        points=pts_250,
+        water_sources=[WaterSourcePoint(kp_m=23500.0, name="Tail Water", has_road_access=True)],
+    )
+    cands = _generate_candidates_for_span(prof_250, 0.0, 25000.0, [], max_candidates=180)
+    assert len(cands) <= 180
+    assert 23500.0 in cands
+    assert any(18000.0 <= c < 25000.0 for c in cands)
+
+    # 3. Overlapping pretest crossings must not place a header inside either crossing
+    prof_overlap = PipelineProfile(
+        od_mm=406.4,
+        default_wall_thickness_mm=10.0,
+        smys_mpa=415.0,
+        design_pressure_bar=75.0,
+        points=[ElevationPoint(kp_m=float(i * 100), ground_elev_m=100.0) for i in range(51)],
+        features=[
+            SpecialFeature(kp_start_m=2000.0, kp_end_m=2100.0, feature_type="wet_stream", name="Dere A"),
+            SpecialFeature(kp_start_m=2080.0, kp_end_m=2180.0, feature_type="highway", name="Otoyol B"),
+        ],
+    )
+    ov_plan = optimize_sections(
+        prof_overlap,
+        SectioningPolicy(isolate_crossings_as_pretest=True, forbid_header_in_crossings=True, crossing_buffer_m=30.0),
+    )
+    assert not any("yasak geçiş bölgesi" in w for w in ov_plan.warnings)
+    assert any(s.is_pretest_crossing and s.start_kp_m == 1970.0 and s.end_kp_m == 2210.0 for s in ov_plan.sections)
+
+    # 4. local_smys_check=True DP must run rapidly on 1,000+ points and match evaluate_section
+    dense_pts = [
+        ElevationPoint(kp_m=float(i * 30), ground_elev_m=200.0 - 80.0 * math.sin(i / 40.0))
+        for i in range(1001)  # 0..30,000 m
+    ]
+    dense_prof = PipelineProfile(
+        project_name="Dense Local SMYS",
+        od_mm=406.4,
+        default_wall_thickness_mm=6.4,
+        smys_mpa=415.0,
+        design_pressure_bar=75.0,
+        points=dense_pts,
+        wt_segments=[
+            WallThicknessSegment(start_kp_m=0.0, end_kp_m=10000.0, wall_thickness_mm=6.4),
+            WallThicknessSegment(start_kp_m=10000.0, end_kp_m=20000.0, wall_thickness_mm=12.7),
+            WallThicknessSegment(start_kp_m=20000.0, end_kp_m=30000.0, wall_thickness_mm=6.4),
+        ],
+    )
+    t0 = time.perf_counter()
+    dense_plan = optimize_sections(dense_prof, SectioningPolicy(local_smys_check=True))
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 3.0
+    assert dense_plan.section_count >= 2
+
+    # 5. Zone-prefixed Easting stripped properly in tm_to_wgs84 & detected when swapped
+    anom_swapped = detect_coordinate_anomalies(4_300_000.0, 33_500_000.0)
+    assert anom_swapped["swapped_xy"] is True
+    assert anom_swapped["zone_prefixed"] is True
+    assert anom_swapped["zone_prefix"] == 33
+    lat_a, lon_a = tm_to_wgs84(500_000.0, 4_300_000.0, crs_type="ITRF96_TM3", central_meridian=33)
+    lat_b, lon_b = tm_to_wgs84(33_500_000.0, 4_300_000.0, crs_type="ITRF96_TM3", central_meridian=33)
+    assert lat_a == pytest.approx(lat_b, abs=1e-6)
+    assert lon_a == pytest.approx(lon_b, abs=1e-6)
+
+
+def test_phase5_ngtl_5007_ab_coefficients_vp_dpdt_and_probes():
+    from section_engine.domain import generate_ab_table, water_ab_coefficients
+
+    a_15, b_15 = water_ab_coefficients(15.0, 100.0)
+    assert 35.0 <= a_15 <= 55.0
+    assert 80.0 <= b_15 <= 200.0
+
+    table = generate_ab_table(temp_min_c=10, temp_max_c=15, pressures_bar=(75, 100))
+    assert len(table) == 12
+    assert all("a_1e6_per_bar" in r and "b_1e6_per_c" in r for r in table)
+
+    # Check K=1.02 and internal radius r_i formula on a flat 1000m 16" pipe
+    prof = PipelineProfile(
+        od_mm=406.4,
+        default_wall_thickness_mm=10.0,
+        smys_mpa=415.0,
+        design_pressure_bar=75.0,
+        points=[ElevationPoint(kp_m=0.0, ground_elev_m=100.0), ElevationPoint(kp_m=1000.0, ground_elev_m=100.0)],
+        water_sources=[WaterSourcePoint(kp_m=1000.0, name="Boşaltma Deresi", purpose="discharge")],
+    )
+    sec = evaluate_section(prof, 0.0, 1000.0, SectioningPolicy(water_temp_c=15.0))
+    r_i = (406.4 - 20.0) * 0.5
+    p_avg = 0.5 * (sec.p_min_bar + sec.p_max_bar)
+    a_c, b_c = water_ab_coefficients(15.0, p_avg)
+    pipe_term = 0.884 * r_i / 10.0
+    expected_vp = ((pipe_term + a_c) * 1e-6) * sec.volume_m3 * 1.02
+    expected_dpdt = b_c / (pipe_term + a_c)
+    assert sec.vp_m3_per_bar == pytest.approx(expected_vp, abs=1e-3)
+    assert sec.dp_dt_bar_per_c == pytest.approx(expected_dpdt, abs=1e-2)
+    assert all(p.has_soil_probe and p.soil_probe_offset_cm == 30.0 for p in sec.probes)
+    assert prof.water_sources[0].purpose == "discharge"
+
+
 
 
 

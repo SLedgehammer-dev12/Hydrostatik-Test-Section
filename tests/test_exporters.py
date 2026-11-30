@@ -80,7 +80,10 @@ def test_exporters_many_sections_and_infeasible_branch():
 
     xlsx_bytes = export_excel_bytes(profile, plan)
     wb = openpyxl.load_workbook(BytesIO(xlsx_bytes))
-    assert wb["Test Bölümleri Özeti"].cell(row=4, column=24).value == "UYGUN DEĞİL"
+    ws = wb["Test Bölümleri Özeti"]
+    headers = [ws.cell(row=3, column=c).value for c in range(1, ws.max_column + 1)]
+    uygunluk_col = headers.index("Uygunluk") + 1
+    assert ws.cell(row=4, column=uygunluk_col).value == "UYGUN DEĞİL"
 
     pdf_bytes = export_pdf_bytes(profile, plan)
     assert pdf_bytes.startswith(b"%PDF")
@@ -287,6 +290,109 @@ def test_v110_duplicate_district_swap_xy_extrude_icons_and_geojson():
     gj = json.loads(geojson_bytes.decode("utf-8"))
     assert gj["type"] == "FeatureCollection"
     assert len(gj["features"]) >= 3
+
+
+def test_phase5_exporter_pagination_dynamic_limits_formulas_and_cdata():
+    import json
+    import zipfile
+    from io import BytesIO
+    import xml.etree.ElementTree as ET
+    import fitz
+    import openpyxl
+
+    from section_engine.domain import (
+        ElevationPoint,
+        HorizontalCurve,
+        KmzCrsConfig,
+        PipelineProfile,
+        SectioningPolicy,
+        WallThicknessSegment,
+        WaterSourcePoint,
+        evaluate_custom_splits,
+        populate_3d_alignment,
+    )
+    from section_engine.exporters import (
+        export_detailed_report_pdf_bytes,
+        export_excel_bytes,
+        export_geojson_bytes,
+        export_hydro_sessions_json_bytes,
+        export_kmz_bytes,
+        export_pdf_bytes,
+    )
+
+    pts = [ElevationPoint(kp_m=float(i * 1000), ground_elev_m=100.0 + (i % 3) * 5.0) for i in range(14)]
+    curves = [
+        HorizontalCurve(some_no="S.1", kp_m=0.0, easting_m=500000.0, northing_m=4430000.0),
+        HorizontalCurve(some_no="S.2", kp_m=13000.0, easting_m=513000.0, northing_m=4431000.0),
+    ]
+    pts = populate_3d_alignment(pts, curves)
+    wt_segs = [
+        WallThicknessSegment(start_kp_m=float(i * 1000), end_kp_m=float((i + 1) * 1000), wall_thickness_mm=8.0 + (i % 4) * 0.5)
+        for i in range(13)
+    ]
+    prof = PipelineProfile(
+        project_name="=EVIL_FORMULA_PROJECT",
+        od_mm=406.4,
+        default_wall_thickness_mm=8.0,
+        smys_mpa=415.0,
+        design_pressure_bar=75.0,
+        points=pts,
+        wt_segments=wt_segs,
+        water_sources=[
+            WaterSourcePoint(kp_m=3000.0, name="Kaynak]]>Test", purpose="both"),
+            WaterSourcePoint(kp_m=6000.0, name="=EVIL_WS_FORMULA", purpose="supply"),
+        ],
+        horizontal_curves=curves,
+    )
+    policy = SectioningPolicy(max_length_m=15000.0, max_volume_m3=8000.0, water_temp_c=20.0)
+    plan = evaluate_custom_splits(prof, [float(i * 1000) for i in range(1, 13)], policy)
+    assert plan.section_count == 13
+
+    # 1. Profile PDF paginates past 11 sections and renders section 13
+    pdf_bytes = export_pdf_bytes(prof, plan)
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+        assert len(doc) >= 2
+        all_txt = "\n".join(page.get_text() for page in doc)
+        assert "Bölüm 13" in all_txt or "12+000" in all_txt
+
+    # 2. Detailed report reflects custom policy limits & temperature
+    det_bytes = export_detailed_report_pdf_bytes(prof, plan)
+    with fitz.open(stream=det_bytes, filetype="pdf") as ddoc:
+        d_txt = "\n".join(page.get_text() for page in ddoc)
+        assert "15,000 m" in d_txt or "15.000 m" in d_txt
+        assert "8,000 m" in d_txt or "8.000 m" in d_txt
+        assert "20.0 °C" in d_txt
+
+    # 3. Excel has formulas, totals, extra sheets, and neutralizes formula injection
+    xlsx_bytes = export_excel_bytes(prof, plan)
+    wb = openpyxl.load_workbook(BytesIO(xlsx_bytes), data_only=False)
+    assert "NGTL 5.5 A-B Tablosu" in wb.sheetnames
+    assert "Özel Geçişler ve Su Kaynakları" in wb.sheetnames
+    ws1 = wb["Test Bölümleri Özeti"]
+    ws_special = wb["Özel Geçişler ve Su Kaynakları"]
+    assert any(str(cell.value or "") == "'=EVIL_WS_FORMULA" for row in ws_special.iter_rows() for cell in row)
+    assert any(str(cell.value or "").startswith("=SUM(") for row in ws1.iter_rows() for cell in row)
+    wb.close()
+
+    # 4. KMZ escapes ']]>' inside CDATA cleanly
+    crs = KmzCrsConfig(crs_type="ITRF96_TM3", central_meridian=33, utm_zone=36)
+    plan.sections[0].infeasible_reasons.append("Test ]]> CDATA")
+    kmz_bytes = export_kmz_bytes(prof, plan, crs)
+    with zipfile.ZipFile(BytesIO(kmz_bytes), "r") as zf:
+        ET.fromstring(zf.read("doc.kml").decode("utf-8"))
+
+    # 5. GeoJSON includes water_source and horizontal_curve layers
+    gj = json.loads(export_geojson_bytes(prof, plan, crs).decode("utf-8"))
+    layers = {f["properties"]["layer"] for f in gj["features"]}
+    assert "water_source" in layers
+    assert "horizontal_curve" in layers
+
+    # 6. HYDRO JSON includes probes and extended metrics
+    hj = json.loads(export_hydro_sessions_json_bytes(prof, plan).decode("utf-8"))
+    res0 = hj["sessions"][0]["results"][0]
+    assert "probes" in res0 and len(res0["probes"]) >= 2
+    assert "header_rating_bar" in res0 and "vp_m3_per_bar" in res0
+
 
 
 

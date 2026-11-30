@@ -51,7 +51,7 @@ hiddenimports = (
     ]
 )
 
-for pkg in ("pymupdf", "fitz"):
+for pkg in ("pymupdf", "fitz", "CoolProp"):
     try:
         pkg_datas, pkg_bins, pkg_hidden = collect_all(pkg)
         datas += pkg_datas
@@ -60,8 +60,27 @@ for pkg in ("pymupdf", "fitz"):
     except Exception:
         pass
 
+for font_name in ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf"):
+    font_candidates = [
+        ROOT / "assets" / "fonts" / font_name,
+        ROOT / "section_engine" / "data" / "fonts" / font_name,
+        pathlib.Path("/usr/share/fonts/truetype/dejavu") / font_name,
+        pathlib.Path("/Library/Fonts") / font_name,
+    ]
+    for fp in font_candidates:
+        if fp.is_file():
+            datas.append((str(fp), "assets/fonts"))
+            break
+
 if sys.platform == "darwin":
-    hiddenimports += ["ocrmac"]
+    try:
+        pkg_datas, pkg_bins, pkg_hidden = collect_all("ocrmac")
+        datas += pkg_datas
+        binaries += pkg_bins
+        hiddenimports += pkg_hidden
+    except Exception:
+        pass
+    hiddenimports += ["ocrmac", "objc", "Foundation", "Vision", "Quartz", "Cocoa"]
 elif sys.platform == "win32":
     for pkg in ("rapidocr_onnxruntime", "onnxruntime"):
         try:
@@ -143,6 +162,7 @@ elif sys.platform == "darwin":
             "CFBundleVersion": APP_VERSION,
             "LSMinimumSystemVersion": "12.0",
             "NSHighResolutionCapable": True,
+            "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True},
         },
     )
 else:

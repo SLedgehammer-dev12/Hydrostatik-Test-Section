@@ -14,6 +14,7 @@ from section_engine.updater import (
     check_for_updates,
     detect_platform_asset,
     download_and_verify_update,
+    open_downloaded_update,
     parse_semver,
 )
 from section_engine.version import APP_VERSION
@@ -62,11 +63,32 @@ def test_parse_semver_and_platform_assets():
         },
     ]
 
-    mac_main, mac_sha = detect_platform_asset(assets, system="Darwin")
+    mac_main, mac_sha = detect_platform_asset(assets, system="Darwin", machine="arm64")
     assert mac_main["name"].endswith(".dmg")
     assert mac_sha["name"].endswith(".dmg.sha256.txt")
 
-    win_main, win_sha = detect_platform_asset(assets, system="Windows")
+    # Architecture filtering: x86_64 macOS should NOT select arm64-only .dmg
+    intel_main, intel_sha = detect_platform_asset(assets, system="Darwin", machine="x86_64")
+    assert intel_main is None and intel_sha is None
+
+    # Exact SHA matching when multiple .dmg architectures exist
+    multi_arch_assets = assets + [
+        {
+            "name": "HydroSection-v1.1.0-macOS-x86_64.dmg",
+            "size": 120000000,
+            "browser_download_url": "https://github.com/SLedgehammer-dev12/Hydrostatik-Test-Section/releases/download/v1.1.0/HydroSection-v1.1.0-macOS-x86_64.dmg",
+        },
+        {
+            "name": "HydroSection-v1.1.0-macOS-x86_64.dmg.sha256.txt",
+            "size": 102,
+            "browser_download_url": "https://github.com/SLedgehammer-dev12/Hydrostatik-Test-Section/releases/download/v1.1.0/HydroSection-v1.1.0-macOS-x86_64.dmg.sha256.txt",
+        },
+    ]
+    x64_main, x64_sha = detect_platform_asset(multi_arch_assets, system="Darwin", machine="x86_64")
+    assert x64_main["name"] == "HydroSection-v1.1.0-macOS-x86_64.dmg"
+    assert x64_sha["name"] == "HydroSection-v1.1.0-macOS-x86_64.dmg.sha256.txt"
+
+    win_main, win_sha = detect_platform_asset(assets, system="Windows", machine="AMD64")
     assert win_main["name"].endswith(".exe")
     assert win_sha["name"].endswith(".exe.sha256.txt")
 
@@ -121,15 +143,58 @@ def test_check_for_updates_states(monkeypatch):
     assert res3["status"] == "offline"
     assert res3["update_available"] is False
 
+    # 4. Rate limited (HTTP 403)
+    def mock_403(req, timeout=8.0):
+        raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", {}, None)
+
+    monkeypatch.setattr("urllib.request.urlopen", mock_403)
+    res4 = check_for_updates()
+    assert res4["status"] == "rate_limited"
+    assert res4["update_available"] is False
+
+    # 5. Not found / no release yet (HTTP 404)
+    def mock_404(req, timeout=8.0):
+        raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, None)
+
+    monkeypatch.setattr("urllib.request.urlopen", mock_404)
+    res5 = check_for_updates()
+    assert res5["status"] == "no_release"
+    assert res5["update_available"] is False
+
 
 def test_download_and_verify_update_fail_closed(monkeypatch, tmp_path: Path):
     base = "https://github.com/SLedgehammer-dev12/Hydrostatik-Test-Section/releases/download/v1.0.1/"
     payload = b"dummy-installer-binary-content"
     good_sha = hashlib.sha256(payload).hexdigest()
 
-    # Disallowed URL rejected
+    # Disallowed URL rejected (including another repo's GitHub CDN URL as initial input)
     with pytest.raises(ValueError, match="İzin verilmeyen"):
-        download_and_verify_update("https://evil.example.com/app.exe", "app.exe", dest_dir=tmp_path)
+        download_and_verify_update(
+            "https://evil.example.com/app.exe",
+            "app.exe",
+            sha256_url=base + "app.exe.sha256.txt",
+            dest_dir=tmp_path,
+        )
+    with pytest.raises(ValueError, match="İzin verilmeyen"):
+        download_and_verify_update(
+            "https://objects.githubusercontent.com/some-other-repo/app.exe",
+            "app.exe",
+            sha256_url=base + "app.exe.sha256.txt",
+            dest_dir=tmp_path,
+        )
+
+    # Missing sha256_url must fail closed
+    with pytest.raises(ValueError, match="SHA256"):
+        download_and_verify_update(base + "app.dmg", "app.dmg", sha256_url=None, dest_dir=tmp_path)
+
+    # Disallowed extension rejected
+    with pytest.raises(ValueError, match="uzantı|dosya adı"):
+        download_and_verify_update(
+            base + "script.sh",
+            "script.sh",
+            sha256_url=base + "script.sh.sha256.txt",
+            dest_dir=tmp_path,
+        )
 
     # Valid download + matching SHA256 passes
     def mock_valid(req, timeout=120.0):
@@ -169,3 +234,11 @@ def test_update_api_endpoints(monkeypatch):
     chk = client.get("/api/updates/check")
     assert chk.status_code == 200
     assert chk.json()["current_version"] == APP_VERSION
+
+
+def test_open_downloaded_update_rejects_disallowed_extension(monkeypatch, tmp_path: Path):
+    monkeypatch.setattr("section_engine.updater.updates_dir", lambda: tmp_path)
+    bad_file = tmp_path / "payload.sh"
+    bad_file.write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="uzantı"):
+        open_downloaded_update(str(bad_file))

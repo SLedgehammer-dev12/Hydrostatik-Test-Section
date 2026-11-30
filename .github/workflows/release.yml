@@ -11,6 +11,11 @@ on:
         required: false
         default: false
         type: boolean
+      publish_release:
+        description: "GitHub Release yayinla (false iken yalnizca build/artifact uretir)"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -41,6 +46,19 @@ jobs:
           APP_VER=$(python3 -c "import pathlib, re; text = pathlib.Path('section_engine/version.py').read_text(encoding='utf-8'); print(re.search(r'^APP_VERSION\s*=\s*\"([^\"]+)\"', text, re.M).group(1))")
           echo "app_version=${APP_VER}" >> "$GITHUB_OUTPUT"
           echo "Detected APP_VERSION=${APP_VER}"
+
+      - name: Verify version parity across version.py, pyproject.toml, and package.json
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, re
+          app_ver = "${{ steps.metadata.outputs.app_version }}"
+          pyproj = pathlib.Path("pyproject.toml").read_text(encoding="utf-8")
+          m = re.search(r'^version\s*=\s*"([^"]+)"', pyproj, re.M)
+          py_ver = m.group(1) if m else ""
+          pkg_ver = json.loads(pathlib.Path("frontend/package.json").read_text(encoding="utf-8")).get("version", "")
+          print(f"version.py={app_ver}, pyproject.toml={py_ver}, package.json={pkg_ver}")
+          assert app_ver == py_ver == pkg_ver, "Surum dosyalari birbiriyle eslesmiyor!"
+          PY
 
       - name: Verify git tag matches APP_VERSION
         if: startsWith(github.ref, 'refs/tags/')
@@ -125,7 +143,7 @@ jobs:
       - name: Install Python dependencies & PyInstaller
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt pyinstaller
+          python -m pip install -r requirements.txt "pyinstaller>=6.10,<7"
 
       - name: Bundle LibreDWG (dwg2dxf.exe + DLLs)
         shell: pwsh
@@ -160,6 +178,22 @@ jobs:
           New-Item -ItemType Directory -Path ".\release" -Force | Out-Null
           $dstExe = Join-Path ".\release" $exeName
           Copy-Item -LiteralPath $srcExe -Destination $dstExe -Force
+
+          # Smoke test packaged Windows executable
+          $proc = Start-Process -FilePath $dstExe -ArgumentList "--no-browser","--port","18090" -PassThru
+          try {
+            $ok = $false
+            for ($i = 0; $i -lt 30; $i++) {
+              try {
+                $resp = Invoke-RestMethod -Uri "http://127.0.0.1:18090/api/health" -TimeoutSec 1
+                if ($resp.status -eq "ok") { $ok = $true; break }
+              } catch {}
+              Start-Sleep -Milliseconds 500
+            }
+            if (-not $ok) { throw "Windows EXE smoke test basarisiz: /api/health yanit vermedi." }
+          } finally {
+            if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
+          }
 
           $hash = (Get-FileHash -LiteralPath $dstExe -Algorithm SHA256).Hash.ToLower()
           $shaPath = Join-Path ".\release" "$exeName.sha256.txt"
@@ -205,9 +239,9 @@ jobs:
       - name: Install Python dependencies & PyInstaller
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt pyinstaller
+          python -m pip install -r requirements.txt "pyinstaller>=6.10,<7"
 
-      - name: Bundle LibreDWG (dwg2dxf)
+      - name: Bundle LibreDWG (dwg2dxf + dylib relocation)
         shell: bash
         run: |
           set -euo pipefail
@@ -216,6 +250,24 @@ jobs:
           DWG2DXF_BIN="$(command -v dwg2dxf)"
           cp -fL "${DWG2DXF_BIN}" bundled_bin/dwg2dxf
           chmod +x bundled_bin/dwg2dxf
+
+          # Relocate Homebrew / usr/local dylib dependencies inside bundled_bin
+          for dep in $(otool -L bundled_bin/dwg2dxf | awk 'NR>1 {print $1}' | grep -E '^(/opt/homebrew|/usr/local)/' || true); do
+            dep_base="$(basename "${dep}")"
+            cp -fL "${dep}" "bundled_bin/${dep_base}"
+            chmod +x "bundled_bin/${dep_base}"
+            install_name_tool -id "@loader_path/${dep_base}" "bundled_bin/${dep_base}"
+            install_name_tool -change "${dep}" "@loader_path/${dep_base}" bundled_bin/dwg2dxf
+            codesign --force --sign - "bundled_bin/${dep_base}"
+          done
+          codesign --force --sign - bundled_bin/dwg2dxf
+
+          if otool -L bundled_bin/dwg2dxf | awk 'NR>1 {print $1}' | grep -qE '^(/opt/homebrew|/usr/local)/'; then
+            echo "HATA: dwg2dxf hala sistem dylib yoluna bagli!"
+            otool -L bundled_bin/dwg2dxf
+            exit 1
+          fi
+          otool -L bundled_bin/dwg2dxf
           ./bundled_bin/dwg2dxf --version
 
       - name: Build .app bundle and .dmg installer
@@ -235,6 +287,31 @@ jobs:
           # Ad-hoc signature for Apple Silicon execution
           codesign --force --deep --sign - "dist/${APP_NAME}"
           codesign --verify --deep --strict --verbose=2 "dist/${APP_NAME}"
+
+          # Smoke test packaged macOS .app
+          "dist/${APP_NAME}/Contents/MacOS/HydroSection-v${VER}" --no-browser --port 18090 &
+          APP_PID=$!
+          cleanup_app() {
+            if kill -0 "$APP_PID" 2>/dev/null; then
+              kill "$APP_PID" || true
+              wait "$APP_PID" 2>/dev/null || true
+            fi
+          }
+          trap cleanup_app EXIT
+          OK=0
+          for _ in $(seq 1 30); do
+            if curl -sf "http://127.0.0.1:18090/api/health" | grep -q '"status":"ok"'; then
+              OK=1
+              break
+            fi
+            sleep 0.5
+          done
+          cleanup_app
+          trap - EXIT
+          if [ "$OK" -ne 1 ]; then
+            echo "HATA: macOS .app smoke testi /api/health yaniti vermedi"
+            exit 1
+          fi
 
           rm -rf dmg_stage release
           mkdir -p dmg_stage release
@@ -261,6 +338,7 @@ jobs:
   publish-release:
     name: GitHub Release Yayinla
     needs: [version_gate, build-windows, build-macos]
+    if: startsWith(github.ref, 'refs/tags/') || github.event.inputs.publish_release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -296,7 +374,7 @@ jobs:
           ## Çalıştırma Notları
           - Uygulama tüm veriyi yalnızca yerel `127.0.0.1` portunda işler; hiçbir veriyi internete göndermez.
           - **macOS İlk Açılış:** Paket ad-hoc imzalıdır. İlk açılışta Gatekeeper uyarısı görürseniz uygulamaya **Sağ Tık → Aç** diyerek çalıştırabilir veya terminalde `xattr -cr "/Applications/HydroSection v{ver}.app"` komutunu kullanabilirsiniz.
-          - **Dahili Dosya Motoru:** `.DWG` (gömülü LibreDWG `dwg2dxf`), `.DXF`, vektör/taranmış `.PDF` (`PyMuPDF` + offline OCR), `.xlsx`, `.xls` ve `.csv` dosyaları harici kurulum gerektirmeden doğrudan açılır.
+          - **Dahili Dosya Motoru:** `.DWG` (gömülü LibreDWG `dwg2dxf`), `.DXF`, vektör/taranmış `.PDF` (`PyMuPDF` + offline OCR), `.xlsx`, `.xlsm`, `.xls`, `.csv`, `.tsv`, `.txt`, `.ncn`, `.kml`, `.kmz`, `.geojson`, `.gpx` ve LandXML `.xml` dosyaları harici kurulum gerektirmeden doğrudan açılır.
           - **Uygulama İçi Güncelleme Yöneticisi:** Üst çubuktaki sürüm rozeti üzerinden yeni sürümleri kontrol edip doğrudan indirebilirsiniz.
           """
           pathlib.Path("release-notes.md").write_text("\n".join(line[10:] if line.startswith("          ") else line for line in body.splitlines()) + "\n", encoding="utf-8")

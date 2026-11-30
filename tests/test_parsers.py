@@ -218,7 +218,7 @@ def test_table_dxf_and_merger_edge_cases(tmp_path: pathlib.Path, monkeypatch):
     no_hdr.write_text("0+000;100.0\n0+500;112.0\n", encoding="utf-8")
     assert len(parse_table_file(no_hdr).points) == 2
 
-    bad_tbl = tmp_path / "bad.txt"
+    bad_tbl = tmp_path / "bad.bin"
     bad_tbl.write_text("x", encoding="utf-8")
     with pytest.raises(ValueError):
         parse_table_file(bad_tbl)
@@ -409,6 +409,254 @@ def test_v110_parser_word_boundaries_2d_tokens_and_kml_kmz(tmp_path: pathlib.Pat
         zf.writestr("doc.kml", kml_text)
     s_kmz = parse_kml_or_kmz_file(kmz_path)
     assert len(s_kmz.points) == 3
+    assert s_kmz.points[0].source_file == "route.kmz"
+
+
+def test_phase3_ocr_lines_rotated_ticks_cp1254_gis_and_merger(monkeypatch, tmp_path: pathlib.Path):
+    import io
+    import json
+    import zipfile
+    import openpyxl
+    from PIL import Image
+    from section_engine.domain.models import ElevationPoint, WallThicknessSegment
+    from section_engine.parsers import (
+        ParsedSheet,
+        merge_parsed_sheets,
+        parse_and_merge_files,
+        parse_kml_or_kmz_file,
+        parse_single_file,
+    )
+    from section_engine.parsers.common import OcrToken
+    from section_engine.parsers.image_parser import run_offline_ocr_tokens, tokens_to_lines
+
+    # 1. tokens_to_lines preserves horizontal row grouping
+    row_tokens = [
+        OcrToken("105.4", 0.9, 220, 52, 260, 68),
+        OcrToken("0+500", 0.95, 50, 50, 100, 66),
+        OcrToken("1+000", 0.95, 50, 120, 100, 136),
+        OcrToken("112.0", 0.9, 220, 122, 260, 138),
+    ]
+    lines_text = tokens_to_lines(row_tokens)
+    assert lines_text.splitlines() == ["0+500 105.4", "1+000 112.0"]
+
+    # 2. -90 deg CW rotated vertical tick back-projection maps bottom-band coordinates accurately
+    wide_img = Image.new("RGB", (2600, 2500), color="white")
+    buf = io.BytesIO()
+    wide_img.save(buf, format="PNG")
+    # band_y0 = 1500, band height = 1000 -> rot_w = 1000, rot_h = 2600
+    # Point at original (x=400, y=1700 -> band_y=200) maps under -90 CW to rx = 1000 - 200 = 800, ry = 400
+    def fake_single(pil_img, tmp_dir, offset_x=0.0, offset_y=0.0):
+        w, _h = pil_img.size
+        if w == 1000:  # rotated bottom band
+            return ([OcrToken("1+500", 0.95, 790.0, 395.0, 810.0, 405.0)], "mock_rot", None)
+        return ([], "mock_tile", None)
+
+    monkeypatch.setattr("section_engine.parsers.image_parser._run_tokens_single_image", fake_single)
+    rot_toks, _, _ = run_offline_ocr_tokens(buf.getvalue())
+    assert any(
+        t.text == "1+500" and 390.0 <= t.x0 <= 410.0 and 1685.0 <= t.y0 <= 1715.0
+        for t in rot_toks
+    )
+
+    # 3. cp1254 Turkish CSV + KM->m auto-detection + no false 'Süre' water match
+    csv_path = tmp_path / "turkce_cp1254.csv"
+    csv_text = "KM;Arazi Kotu;Et Kalınlığı;Süre;Özel Geçiş\n0,0;100,0;10,0;5;Dere Geçişi\n1,5;125,0;10,0;5;\n3,0;110,0;12,7;5;\n"
+    csv_path.write_bytes(csv_text.encode("cp1254"))
+    s_csv = parse_single_file(csv_path)
+    assert len(s_csv.points) == 3
+    assert s_csv.points[-1].kp_m == pytest.approx(3000.0)
+    assert not s_csv.water_sources
+    assert any("kilometre" in w.lower() for w in s_csv.warnings)
+
+    # 4. Multi-sheet XLSX combines sheets when cover sheet is empty
+    xlsx_path = tmp_path / "multisheet.xlsx"
+    wb = openpyxl.Workbook()
+    ws0 = wb.active
+    ws0.title = "Kapak"
+    ws0.append(["Proje", "Test"])
+    ws1 = wb.create_sheet("Profil")
+    ws1.append(["KP", "Kot"])
+    ws1.append(["0+000", 100.0])
+    ws1.append(["1+000", 115.0])
+    wb.save(xlsx_path)
+    s_xlsx = parse_single_file(xlsx_path)
+    assert len(s_xlsx.points) == 2
+
+    # 5. GeoJSON, GPX, and LandXML .xml parsers
+    gj_path = tmp_path / "route.geojson"
+    gj_path.write_text(
+        json.dumps(
+            {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "geometry": {
+                            "type": "LineString",
+                            "coordinates": [[33.0, 40.0, 500.0], [33.01, 40.0, 520.0], [33.02, 40.0, 510.0]],
+                        },
+                        "properties": {},
+                    },
+                    {
+                        "type": "Feature",
+                        "geometry": {"type": "Point", "coordinates": [33.01, 40.0]},
+                        "properties": {"name": "Otoyol D100"},
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    s_gj = parse_single_file(gj_path)
+    assert len(s_gj.points) == 3
+    assert s_gj.points[-1].kp_m > 1500.0
+    assert any(f.feature_type == "highway" for f in s_gj.features)
+
+    gpx_path = tmp_path / "track.gpx"
+    gpx_path.write_text(
+        """<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" xmlns="http://www.topografix.com/GPX/1/1">
+  <wpt lat="40.0" lon="33.01"><name>Dere Su Kaynağı</name></wpt>
+  <trk><trkseg>
+    <trkpt lat="40.0" lon="33.00"><ele>400</ele></trkpt>
+    <trkpt lat="40.0" lon="33.01"><ele>430</ele></trkpt>
+    <trkpt lat="40.0" lon="33.02"><ele>410</ele></trkpt>
+  </trkseg></trk>
+</gpx>""",
+        encoding="utf-8",
+    )
+    s_gpx = parse_single_file(gpx_path)
+    assert len(s_gpx.points) == 3
+    assert len(s_gpx.water_sources) == 1
+
+    xml_path = tmp_path / "profile.xml"
+    xml_path.write_text(
+        """<?xml version="1.0" encoding="UTF-8"?>
+<LandXML xmlns="http://www.landxml.org/schema/LandXML-1.2">
+  <Alignments><Alignment name="Hat"><Profile><ProfAlign>
+    <PVI>0.0 100.0</PVI>
+    <PVI>1200.0 145.0</PVI>
+    <PVI>2400.0 110.0</PVI>
+  </ProfAlign></Profile></Alignment></Alignments>
+</LandXML>""",
+        encoding="utf-8",
+    )
+    s_xml = parse_single_file(xml_path)
+    assert len(s_xml.points) == 3
+    assert s_xml.points[1].ground_elev_m == pytest.approx(145.0)
+
+    # 6. KMZ zip-bomb guard
+    bomb_kmz = tmp_path / "bomb.kmz"
+    with zipfile.ZipFile(bomb_kmz, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("doc.kml", " " * 100)
+    monkeypatch.setattr("section_engine.parsers.kml_parser.MAX_KMZ_UNCOMPRESSED_BYTES", 50)
+    with pytest.raises(ValueError, match="sınırını aşıyor"):
+        parse_kml_or_kmz_file(bomb_kmz)
+
+    # 7. Merger preserves nested high-confidence WT segment & emits datum/metadata conflict warnings + partial batch recovery
+    sh_a = ParsedSheet(
+        filename="a.dxf",
+        file_type="cad",
+        parser_mode="cad",
+        od_mm=406.4,
+        points=[ElevationPoint(kp_m=0.0, ground_elev_m=100.0), ElevationPoint(kp_m=2000.0, ground_elev_m=120.0)],
+        wt_segments=[WallThicknessSegment(start_kp_m=0.0, end_kp_m=5000.0, wall_thickness_mm=8.0, confidence=0.6)],
+    )
+    sh_b = ParsedSheet(
+        filename="b.xlsx",
+        file_type="table",
+        parser_mode="table",
+        od_mm=508.0,
+        points=[ElevationPoint(kp_m=2000.0, ground_elev_m=140.0), ElevationPoint(kp_m=5000.0, ground_elev_m=110.0)],
+        wt_segments=[WallThicknessSegment(start_kp_m=2000.0, end_kp_m=3000.0, wall_thickness_mm=12.7, confidence=1.0)],
+    )
+    merged_prof, _ = merge_parsed_sheets([sh_a, sh_b], project_name="Merge Guard")
+    assert any(
+        w.start_kp_m == pytest.approx(2000.0) and w.end_kp_m == pytest.approx(3000.0) and w.wall_thickness_mm == pytest.approx(12.7)
+        for w in merged_prof.wt_segments
+    )
+    assert any("datum" in w.lower() for w in merged_prof.warnings)
+    assert any("çelişki" in w.lower() for w in merged_prof.warnings)
+
+    bad_path = tmp_path / "broken.bin"
+    bad_path.write_bytes(b"corrupt")
+    partial_prof, _ = parse_and_merge_files(
+        [(gj_path, "route.geojson"), (bad_path, "broken.bin")],
+        project_name="Partial Batch",
+    )
+    assert len(partial_prof.points) == 3
+    assert any("broken.bin" in w for w in partial_prof.warnings)
+
+
+def test_real_botas_edge_cases_od_inch_columnar_pdf_empty_excel_and_negative_kp(tmp_path: pathlib.Path):
+    import fitz
+    import openpyxl
+    from section_engine.parsers.dwg_dxf_parser import _extract_od_from_texts
+    from section_engine.parsers.pdf_parser import _extract_columnar_km_kot_table
+    from section_engine.parsers import parse_single_file
+
+    # 1. CAD inch OD extraction reads ( Ø 48" ) = 1219.2 mm and ignores typic (< 16") / ÖLÇÜLERİ : 10''
+    od_val = _extract_od_from_texts([
+        ("0", 10.0, 10.0, "DIAMETER PIPELINE (< 16\") OPEN CUT"),
+        ("0", 20.0, 20.0, "ÖLÇÜLERİ : 10''"),
+        ("BORU", 30.0, 30.0, "( Ø 48\" )"),
+    ])
+    assert od_val == pytest.approx(1219.2)
+
+    # 2. Empty/non-profile Excel workbook emits an informative warning
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "TEST KABUL"
+    ws.append(["BOTAŞ DİDİM PROJESİ"])
+    ws.append(["Basınç", "Süre"])
+    xlsx_path = tmp_path / "no_profile.xlsx"
+    wb.save(xlsx_path)
+    wb.close()
+    res_xlsx = parse_single_file(xlsx_path)
+    assert len(res_xlsx.points) == 0
+    assert any("KP/Kot" in w for w in res_xlsx.warnings)
+
+    # 3. Columnar KM + İNDİRGENMİŞ KOT table with headers BELOW rows (BOTAŞ ELEVASYON.pdf style)
+    words = [
+        (61.0, 58.0, 85.0, 65.0, "1952.769", 0, 0, 0),
+        (98.6, 57.0, 122.9, 64.0, "7994.769", 0, 0, 1),
+        (166.7, 54.0, 190.0, 61.0, "TEST", 0, 0, 2),
+        (61.0, 69.0, 85.0, 76.0, "2033.975", 0, 1, 0),
+        (98.6, 68.0, 122.9, 75.0, "8262.920", 0, 1, 1),
+        (53.9, 147.0, 91.8, 154.0, "İNDİRGENMİŞ", 0, 2, 0),
+        (67.1, 155.0, 78.9, 162.0, "KOT", 0, 2, 1),
+        (106.1, 146.7, 115.1, 154.0, "KM", 0, 2, 2),
+    ]
+    pts_col = _extract_columnar_km_kot_table(words, "ELEVASYON.pdf")
+    assert len(pts_col) == 2
+    assert pts_col[0].kp_m == pytest.approx(7994.769)
+    assert pts_col[0].ground_elev_m == pytest.approx(1952.769)
+    assert pts_col[1].kp_m == pytest.approx(8262.920)
+    assert pts_col[1].ground_elev_m == pytest.approx(2033.975)
+
+    # 4. Vector PDF with repeated right/middle grid axis ticks and small negative-KP overshoot clamps to 0.0
+    pdf_path = tmp_path / "vector_grid.pdf"
+    doc = fitz.open()
+    page = doc.new_page(width=600, height=400)
+    page.insert_text((40, 30), "BOTAŞ PLAN-PROFİL PAFTASI ÖLÇEK 1/2000", fontsize=10)
+    for x, lbl in [(100, "1+000"), (250, "2+000"), (400, "3+000")]:
+        page.insert_text((x, 350), lbl, fontsize=8)
+    for y, lbl in [(100, "2000"), (200, "1950"), (300, "1900")]:
+        page.insert_text((390, y), lbl, fontsize=8)
+    shape = page.new_shape()
+    shape.draw_line((98, 250), (250, 150))
+    shape.draw_line((250, 150), (400, 200))
+    shape.finish(color=(0, 0, 0), width=1.2)
+    shape.commit()
+    doc.save(pdf_path)
+    doc.close()
+    res_pdf = parse_single_file(pdf_path)
+    assert res_pdf.parser_mode == "pdf_vector"
+    assert len(res_pdf.points) >= 3
+    assert res_pdf.points[0].kp_m >= 0.0
+    assert 1900.0 <= res_pdf.points[1].ground_elev_m <= 2010.0
+
+
 
 
 
