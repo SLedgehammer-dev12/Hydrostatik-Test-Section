@@ -1,0 +1,2419 @@
+{
+  "country": "Türkiye",
+  "crs_options": [
+    {
+      "id": "ITRF96_TM3",
+      "label": "ITRF96 / TUREF 3° (Varsayılan)",
+      "step_deg": 3
+    },
+    {
+      "id": "ED50_TM3",
+      "label": "ED50 3° (Gauss-Krüger)",
+      "step_deg": 3
+    },
+    {
+      "id": "WGS84_UTM6",
+      "label": "WGS84 / ITRF96 UTM 6°",
+      "step_deg": 6
+    },
+    {
+      "id": "ED50_UTM6",
+      "label": "ED50 UTM 6°",
+      "step_deg": 6
+    }
+  ],
+  "dom_zones": [
+    27,
+    30,
+    33,
+    36,
+    39,
+    42,
+    45
+  ],
+  "utm_zones": [
+    35,
+    36,
+    37,
+    38
+  ],
+  "provinces": [
+    {
+      "plate": "01",
+      "name": "Adana",
+      "dom_3deg": 36,
+      "utm_6deg": 36,
+      "districts": [
+        "Aladağ",
+        "Ceyhan",
+        "Çukurova",
+        "Feke",
+        "İmamoğlu",
+        "Karaisalı",
+        "Karataş",
+        "Kozan",
+        "Pozantı",
+        "Saimbeyli",
+        "Sarıçam",
+        "Seyhan",
+        "Tufanbeyli",
+        "Yumurtalık",
+        "Yüreğir"
+      ],
+      "district_overrides": {
+        "Tufanbeyli": {
+          "dom_3deg": 36,
+          "utm_6deg": 37
+        },
+        "Saimbeyli": {
+          "dom_3deg": 36,
+          "utm_6deg": 37
+        },
+        "Feke": {
+          "dom_3deg": 36,
+          "utm_6deg": 37
+        },
+        "Kozan": {
+          "dom_3deg": 36,
+          "utm_6deg": 36
+        },
+        "Ceyhan": {
+          "dom_3deg": 36,
+          "utm_6deg": 36
+        }
+      }
+    },
+    {
+      "plate": "02",
+      "name": "Adıyaman",
+      "dom_3deg": 39,
+      "utm_6deg": 37,
+      "districts": [
+        "Besni",
+        "Çelikhan",
+        "Gerger",
+        "Gölbaşı",
+        "Kahta",
+        "Merkez",
+        "Samsat",
+        "Sincik",
+        "Tut"
+      ],
+      "district_overrides": {
+        "Gölbaşı": {
+          "dom_3deg": 39,
+          "utm_6deg": 37
+        },
+        "Besni": {
+          "dom_3deg": 39,
+          "utm_6deg": 37
+        }
+      }
+    },
+    {
+      "plate": "03",
+      "name": "Afyonkarahisar",
+      "dom_3deg": 30,
+      "utm_6deg": 36,
+      "districts": [
+        "Başmakçı",
+        "Bayat",
+        "Bolvadin",
+        "Çay",
+        "Çobanlar",
+        "Dazkırı",
+        "Dinar",
+        "Emirdağ",
+        "Evciler",
+        "Hocalar",
+        "İhsaniye",
+        "İscehisar",
+        "Kızılören",
+        "Merkez",
+        "Sandıklı",
+        "Sinanpaşa",
+        "Sultandağı",
+        "Şuhut"
+      ],
+      "district_overrides": {
+        "Başmakçı": {
+          "dom_3deg": 30,
+          "utm_6deg": 35
+        },
+        "Dazkırı": {
+          "dom_3deg": 30,
+          "utm_6deg": 35
+        },
+        "Dinar": {
+          "dom_3deg": 30,
+          "utm_6deg": 35
+        },
+        "Evciler": {
+          "dom_3deg": 30,
+          "utm_6deg": 35
+        },
+        "Hocalar": {
+          "dom_3deg": 30,
+          "utm_6deg": 35
+        },
+        "Kızılören": {
+          "dom_3deg": 30,
+          "utm_6deg": 35
+        },
+        "Sandıklı": {
+          "dom_3deg": 30,
+          "utm_6deg": 35
+        }
+      }
+    },
+    {
+      "plate": "04",
+      "name": "Ağrı",
+      "dom_3deg": 42,
+      "utm_6deg": 38,
+      "districts": [
+        "Diyadin",
+        "Doğubayazıt",
+        "Eleşkirt",
+        "Hamur",
+        "Merkez",
+        "Patnos",
+        "Taşlıçay",
+        "Tutak"
+      ],
+      "district_overrides": {
+        "Doğubayazıt": {
+          "dom_3deg": 45,
+          "utm_6deg": 38
+        },
+        "Diyadin": {
+          "dom_3deg": 45,
+          "utm_6deg": 38
+        }
+      }
+    },
+    {
+      "plate": "05",
+      "name": "Amasya",
+      "dom_3deg": 36,
+      "utm_6deg": 36,
+      "districts": [
+        "Göynücek",
+        "Gümüşhacıköy",
+        "Hamamözü",
+        "Merkez",
+        "Merzifon",
+        "Suluova",
+        "Taşova"
+      ],
+      "district_overrides": {
+        "Taşova": {
+          "dom_3deg": 36,
+          "utm_6deg": 37
+        }
+      }
+    },
+    {
+      "plate": "06",
+      "name": "Ankara",
+      "dom_3deg": 33,
+      "utm_6deg": 36,
+      "districts": [
+        "Akyurt",
+        "Altındağ",
+        "Ayaş",
+        "Bala",
+        "Beypazarı",
+        "Çamlıdere",
+        "Çankaya",
+        "Çubuk",
+        "Elmadağ",
+        "Etimesgut",
+        "Evren",
+        "Gölbaşı",
+        "Güdül",
+        "Haymana",
+        "Kahramankazan",
+        "Kalecik",
+        "Keçiören",
+        "Kızılcahamam",
+        "Mamak",
+        "Nallıhan",
+        "Polatlı",
+        "Pursaklar",
+        "Sincan",
+        "Şereflikoçhisar",
+        "Yenimahalle"
+      ],
+      "district_overrides": {
+        "Nallıhan": {
+          "dom_3deg": 30,
+          "utm_6deg": 36
+        }
+      }
+    },
+    {
+      "plate": "07",
+      "name": "Antalya",
+      "dom_3deg": 30,
+      "utm_6deg": 36,
+      "districts": [
+        "Akseki",
+        "Aksu",
+        "Alanya",
+        "Demre",
+        "Döşemealtı",
+        "Elmalı",
+        "Finike",
+        "Gazipaşa",
+        "Gündoğmuş",
+        "İbradı",
+        "Kaş",
+        "Kemer",
+        "Kepez",
+        "Konyaaltı",
+        "Korkuteli",
+        "Kumluca",
+        "Manavgat",
+        "Muratpaşa",
+        "Serik"
+      ],
+      "district_overrides": {
+        "Kaş": {
+          "dom_3deg": 30,
+          "utm_6deg": 35
+        },
+        "Demre": {
+          "dom_3deg": 30,
+          "utm_6deg": 35
+        },
+        "Elmalı": {
+          "dom_3deg": 30,
+          "utm_6deg": 35
+        },
+        "Finike": {
+          "dom_3deg": 30,
+          "utm_6deg": 36
+        },
+        "Kumluca": {
+          "dom_3deg": 30,
+          "utm_6deg": 36
+        },
+        "Manavgat": {
+          "dom_3deg": 33,
+          "utm_6deg": 36
+        },
+        "Akseki": {
+          "dom_3deg": 33,
+          "utm_6deg": 36
+        },
+        "Gündoğmuş": {
+          "dom_3deg": 33,
+          "utm_6deg": 36
+        },
+        "İbradı": {
+          "dom_3deg": 33,
+          "utm_6deg": 36
+        },
+        "Alanya": {
+          "dom_3deg": 33,
+          "utm_6deg": 36
+        },
+        "Gazipaşa": {
+          "dom_3deg": 33,
+          "utm_6deg": 36
+        }
+      }
+    },
+    {
+      "plate": "08",
+      "name": "Artvin",
+      "dom_3deg": 42,
+      "utm_6deg": 37,
+      "districts": [
+        "Ardanuç",
+        "Arhavi",
+        "Borçka",
+        "Hopa",
+        "Kemalpaşa",
+        "Merkez",
+        "Murgul",
+        "Şavşat",
+        "Yusufeli"
+      ],
+      "district_overrides": {
+        "Şavşat": {
+          "dom_3deg": 42,
+          "utm_6deg": 38
+        },
+        "Ardanuç": {
+          "dom_3deg": 42,
+          "utm_6deg": 38
+        }
+      }
+    },
+    {
+      "plate": "09",
+      "name": "Aydın",
+      "dom_3deg": 27,
+      "utm_6deg": 35,
+      "districts": [
+        "Bozdoğan",
+        "Buharkent",
+        "Çine",
+        "Didim",
+        "Efeler",
+        "Germencik",
+        "İncirliova",
+        "Karacasu",
+        "Karpuzlu",
+        "Koçarlı",
+        "Köşk",
+        "Kuşadası",
+        "Kuyucak",
+        "Nazilli",
+        "Söke",
+        "Sultanhisar",
+        "Yenipazar"
+      ],
+      "district_overrides": {
+        "Buharkent": {
+          "dom_3deg": 30,
+          "utm_6deg": 35
+        },
+        "Karacasu": {
+          "dom_3deg": 30,
+          "utm_6deg": 35
+        }
+      }
+    },
+    {
+      "plate": "10",
+      "name": "Balıkesir",
+      "dom_3deg": 27,
+      "utm_6deg": 35,
+      "districts": [
+        "Altıeylül",
+        "Ayvalık",
+        "Balya",
+        "Bandırma",
+        "Bigadiç",
+        "Burhaniye",
+        "Dursunbey",
+        "Edremit",
+        "Erdek",
+        "Gömeç",
+        "Gönen",
+        "Havran",
+        "İvrindi",
+        "Karesi",
+        "Kepsut",
+        "Manyas",
+        "Marmara",
+        "Savaştepe",
+        "Sındırgı",
+        "Susurluk"
+      ],
+      "district_overrides": {
+        "Dursunbey": {
+          "dom_3deg": 30,
+          "utm_6deg": 35
+        }
+      }
+    },
+    {
+      "plate": "11",
+      "name": "Bilecik",
+      "dom_3deg": 30,
+      "utm_6deg": 35,
+      "districts": [
+        "Bozüyük",
+        "Gölpazarı",
+        "İnhisar",
+        "Merkez",
+        "Osmaneli",
+        "Pazaryeri",
+        "Söğüt",
+        "Yenipazar"
+      ],
+      "district_overrides": {
+        "Bozüyük": {
+          "dom_3deg": 30,
+          "utm_6deg": 36
+        },
+        "Söğüt": {
+          "dom_3deg": 30,
+          "utm_6deg": 36
+        },
+        "İnhisar": {
+          "dom_3deg": 30,
+          "utm_6deg": 36
+        },
+        "Gölpazarı": {
+          "dom_3deg": 30,
+          "utm_6deg": 36
+        },
+        "Yenipazar": {
+          "dom_3deg": 30,
+          "utm_6deg": 36
+        }
+      }
+    },
+    {
+      "plate": "12",
+      "name": "Bingöl",
+      "dom_3deg": 42,
+      "utm_6deg": 37,
+      "districts": [
+        "Adaklı",
+        "Genç",
+        "Karlıova",
+        "Kiğı",
+        "Merkez",
+        "Solhan",
+        "Yayladere",
+        "Yedisu"
+      ],
+      "district_overrides": {
+        "Kiğı": {
+          "dom_3deg": 39,
+          "utm_6deg": 37
+        },
+        "Yayladere": {
+          "dom_3deg": 39,
+          "utm_6deg": 37
+        },
+        "Adaklı": {
+          "dom_3deg": 39,
+          "utm_6deg": 37
+        }
+      }
+    },
+    {
+      "plate": "13",
+      "name": "Bitlis",
+      "dom_3deg": 42,
+      "utm_6deg": 38,
+      "districts": [
+        "Adilcevaz",
+        "Ahlat",
+        "Güroymak",
+        "Hizan",
+        "Merkez",
+        "Mutki",
+        "Tatvan"
+      ],
+      "district_overrides": {}
+    },
+    {
+      "plate": "14",
+      "name": "Bolu",
+      "dom_3deg": 33,
+      "utm_6deg": 36,
+      "districts": [
+        "Dörtdivan",
+        "Gerede",
+        "Göynük",
+        "Kıbrıscık",
+        "Mengen",
+        "Merkez",
+        "Mudurnu",
+        "Seben",
+        "Yeniçağa"
+      ],
+      "district_overrides": {
+        "Göynük": {
+          "dom_3deg": 30,
+          "utm_6deg": 36
+        },
+        "Mudurnu": {
+          "dom_3deg": 30,
+          "utm_6deg": 36
+        }
+      }
+    },
+    {
+      "plate": "15",
+      "name": "Burdur",
+      "dom_3deg": 30,
+      "utm_6deg": 36,
+      "districts": [
+        "Ağlasun",
+        "Altınyayla",
+        "Bucak",
+        "Çavdır",
+        "Çeltikçi",
+        "Gölhisar",
+        "Karamanlı",
+        "Kemer",
+        "Merkez",
+        "Tefenni",
+        "Yeşilova"
+      ],
+      "district_overrides": {
+        "Altınyayla": {
+          "dom_3deg": 30,
+          "utm_6deg": 35
+        },
+        "Gölhisar": {
+          "dom_3deg": 30,
+          "utm_6deg": 35
+        },
+        "Çavdır": {
+          "dom_3deg": 30,
+          "utm_6deg": 35
+        },
+        "Karamanlı": {
+          "dom_3deg": 30,
+          "utm_6deg": 35
+        },
+        "Tefenni": {
+          "dom_3deg": 30,
+          "utm_6deg": 35
+        },
+        "Yeşilova": {
+          "dom_3deg": 30,
+          "utm_6deg": 35
+        }
+      }
+    },
+    {
+      "plate": "16",
+      "name": "Bursa",
+      "dom_3deg": 30,
+      "utm_6deg": 35,
+      "districts": [
+        "Büyükorhan",
+        "Gemlik",
+        "Gürsu",
+        "Harmancık",
+        "İnegöl",
+        "İznik",
+        "Karacabey",
+        "Keles",
+        "Kestel",
+        "Mudanya",
+        "Mustafakemalpaşa",
+        "Nilüfer",
+        "Orhaneli",
+        "Orhangazi",
+        "Osmangazi",
+        "Yenişehir",
+        "Yıldırım"
+      ],
+      "district_overrides": {
+        "Karacabey": {
+          "dom_3deg": 27,
+          "utm_6deg": 35
+        },
+        "Mustafakemalpaşa": {
+          "dom_3deg": 27,
+          "utm_6deg": 35
+        }
+      }
+    },
+    {
+      "plate": "17",
+      "name": "Çanakkale",
+      "dom_3deg": 27,
+      "utm_6deg": 35,
+      "districts": [
+        "Ayvacık",
+        "Bayramiç",
+        "Biga",
+        "Bozcaada",
+        "Çan",
+        "Eceabat",
+        "Ezine",
+        "Gelibolu",
+        "Gökçeada",
+        "Lapseki",
+        "Merkez",
+        "Yenice"
+      ],
+      "district_overrides": {}
+    },
+    {
+      "plate": "18",
+      "name": "Çankırı",
+      "dom_3deg": 33,
+      "utm_6deg": 36,
+      "districts": [
+        "Atkaracalar",
+        "Bayramören",
+        "Çerkeş",
+        "Eldivan",
+        "Ilgaz",
+        "Kızılırmak",
+        "Korgun",
+        "Kurşunlu",
+        "Merkez",
+        "Orta",
+        "Şabanözü",
+        "Yapraklı"
+      ],
+      "district_overrides": {}
+    },
+    {
+      "plate": "19",
+      "name": "Çorum",
+      "dom_3deg": 36,
+      "utm_6deg": 36,
+      "districts": [
+        "Alaca",
+        "Bayat",
+        "Boğazkale",
+        "Dodurga",
+        "İskilip",
+        "Kargı",
+        "Laçin",
+        "Mecitözü",
+        "Merkez",
+        "Oğuzlar",
+        "Ortaköy",
+        "Osmancık",
+        "Sungurlu",
+        "Uğurludağ"
+      ],
+      "district_overrides": {
+        "Bayat": {
+          "dom_3deg": 33,
+          "utm_6deg": 36
+        },
+        "İskilip": {
+          "dom_3deg": 33,
+          "utm_6deg": 36
+        },
+        "Kargı": {
+          "dom_3deg": 33,
+          "utm_6deg": 36
+        },
+        "Oğuzlar": {
+          "dom_3deg": 33,
+          "utm_6deg": 36
+        },
+        "Uğurludağ": {
+          "dom_3deg": 33,
+          "utm_6deg": 36
+        },
+        "Sungurlu": {
+          "dom_3deg": 33,
+          "utm_6deg": 36
+        }
+      }
+    },
+    {
+      "plate": "20",
+      "name": "Denizli",
+      "dom_3deg": 30,
+      "utm_6deg": 35,
+      "districts": [
+        "Acıpayam",
+        "Babadağ",
+        "Baklan",
+        "Bekilli",
+        "Beyağaç",
+        "Bozkurt",
+        "Buldan",
+        "Çal",
+        "Çameli",
+        "Çardak",
+        "Çivril",
+        "Güney",
+        "Honaz",
+        "Kale",
+        "Merkezefendi",
+        "Pamukkale",
+        "Sarayköy",
+        "Serinhisar",
+        "Tavas"
+      ],
+      "district_overrides": {}
+    },
+    {
+      "plate": "21",
+      "name": "Diyarbakır",
+      "dom_3deg": 39,
+      "utm_6deg": 37,
+      "districts": [
+        "Bağlar",
+        "Bismil",
+        "Çermik",
+        "Çınar",
+        "Çüngüş",
+        "Dicle",
+        "Eğil",
+        "Ergani",
+        "Hani",
+        "Hazro",
+        "Kayapınar",
+        "Kocaköy",
+        "Kulp",
+        "Lice",
+        "Silvan",
+        "Sur",
+        "Yenişehir"
+      ],
+      "district_overrides": {
+        "Bismil": {
+          "dom_3deg": 42,
+          "utm_6deg": 37
+        },
+        "Silvan": {
+          "dom_3deg": 42,
+          "utm_6deg": 37
+        },
+        "Hazro": {
+          "dom_3deg": 42,
+          "utm_6deg": 37
+        },
+        "Kulp": {
+          "dom_3deg": 42,
+          "utm_6deg": 37
+        },
+        "Lice": {
+          "dom_3deg": 42,
+          "utm_6deg": 37
+        },
+        "Kocaköy": {
+          "dom_3deg": 42,
+          "utm_6deg": 37
+        }
+      }
+    },
+    {
+      "plate": "22",
+      "name": "Edirne",
+      "dom_3deg": 27,
+      "utm_6deg": 35,
+      "districts": [
+        "Enez",
+        "Havsa",
+        "İpsala",
+        "Keşan",
+        "Lalapaşa",
+        "Meriç",
+        "Merkez",
+        "Süloğlu",
+        "Uzunköprü"
+      ],
+      "district_overrides": {}
+    },
+    {
+      "plate": "23",
+      "name": "Elazığ",
+      "dom_3deg": 39,
+      "utm_6deg": 37,
+      "districts": [
+        "Ağın",
+        "Alacakaya",
+        "Arıcak",
+        "Baskil",
+        "Karakoçan",
+        "Keban",
+        "Kovancılar",
+        "Maden",
+        "Merkez",
+        "Palu",
+        "Sivrice"
+      ],
+      "district_overrides": {}
+    },
+    {
+      "plate": "24",
+      "name": "Erzincan",
+      "dom_3deg": 39,
+      "utm_6deg": 37,
+      "districts": [
+        "Çayırlı",
+        "İliç",
+        "Kemah",
+        "Kemaliye",
+        "Merkez",
+        "Otlukbeli",
+        "Refahiye",
+        "Tercan",
+        "Üzümlü"
+      ],
+      "district_overrides": {
+        "Tercan": {
+          "dom_3deg": 39,
+          "utm_6deg": 37
+        },
+        "Çayırlı": {
+          "dom_3deg": 39,
+          "utm_6deg": 37
+        }
+      }
+    },
+    {
+      "plate": "25",
+      "name": "Erzurum",
+      "dom_3deg": 42,
+      "utm_6deg": 37,
+      "districts": [
+        "Aşkale",
+        "Aziziye",
+        "Çat",
+        "Hınıs",
+        "Horasan",
+        "İspir",
+        "Karaçoban",
+        "Karayazı",
+        "Köprüköy",
+        "Narman",
+        "Oltu",
+        "Olur",
+        "Palandöken",
+        "Pasinler",
+        "Pazaryolu",
+        "Şenkaya",
+        "Tekman",
+        "Tortum",
+        "Uzundere",
+        "Yakutiye"
+      ],
+      "district_overrides": {
+        "Horasan": {
+          "dom_3deg": 42,
+          "utm_6deg": 38
+        },
+        "Karaçoban": {
+          "dom_3deg": 42,
+          "utm_6deg": 38
+        },
+        "Karayazı": {
+          "dom_3deg": 42,
+          "utm_6deg": 38
+        },
+        "Oltu": {
+          "dom_3deg": 42,
+          "utm_6deg": 38
+        },
+        "Şenkaya": {
+          "dom_3deg": 42,
+          "utm_6deg": 38
+        },
+        "Tekman": {
+          "dom_3deg": 42,
+          "utm_6deg": 38
+        }
+      }
+    },
+    {
+      "plate": "26",
+      "name": "Eskişehir",
+      "dom_3deg": 30,
+      "utm_6deg": 36,
+      "districts": [
+        "Alpu",
+        "Beylikova",
+        "Çifteler",
+        "Günyüzü",
+        "Han",
+        "İnönü",
+        "Mahmudiye",
+        "Mihalgazi",
+        "Mihalıççık",
+        "Odunpazarı",
+        "Sarıcakaya",
+        "Seyitgazi",
+        "Sivrihisar",
+        "Tepebaşı"
+      ],
+      "district_overrides": {
+        "Günyüzü": {
+          "dom_3deg": 33,
+          "utm_6deg": 36
+        },
+        "Mihalıççık": {
+          "dom_3deg": 33,
+          "utm_6deg": 36
+        },
+        "Sivrihisar": {
+          "dom_3deg": 33,
+          "utm_6deg": 36
+        }
+      }
+    },
+    {
+      "plate": "27",
+      "name": "Gaziantep",
+      "dom_3deg": 36,
+      "utm_6deg": 37,
+      "districts": [
+        "Araban",
+        "İslahiye",
+        "Karkamış",
+        "Nizip",
+        "Nurdağı",
+        "Oğuzeli",
+        "Şahinbey",
+        "Şehitkamil",
+        "Yavuzeli"
+      ],
+      "district_overrides": {
+        "Araban": {
+          "dom_3deg": 39,
+          "utm_6deg": 37
+        },
+        "Karkamış": {
+          "dom_3deg": 39,
+          "utm_6deg": 37
+        },
+        "Nizip": {
+          "dom_3deg": 39,
+          "utm_6deg": 37
+        },
+        "Yavuzeli": {
+          "dom_3deg": 39,
+          "utm_6deg": 37
+        }
+      }
+    },
+    {
+      "plate": "28",
+      "name": "Giresun",
+      "dom_3deg": 39,
+      "utm_6deg": 37,
+      "districts": [
+        "Alucra",
+        "Bulancak",
+        "Çamoluk",
+        "Çanakçı",
+        "Dereli",
+        "Doğankent",
+        "Espiye",
+        "Eynesil",
+        "Görele",
+        "Güce",
+        "Keşap",
+        "Merkez",
+        "Piraziz",
+        "Şebinkarahisar",
+        "Tirebolu",
+        "Yağlıdere"
+      ],
+      "district_overrides": {}
+    },
+    {
+      "plate": "29",
+      "name": "Gümüşhane",
+      "dom_3deg": 39,
+      "utm_6deg": 37,
+      "districts": [
+        "Kelkit",
+        "Köse",
+        "Kürtün",
+        "Merkez",
+        "Şiran",
+        "Torul"
+      ],
+      "district_overrides": {}
+    },
+    {
+      "plate": "30",
+      "name": "Hakkari",
+      "dom_3deg": 45,
+      "utm_6deg": 38,
+      "districts": [
+        "Çukurca",
+        "Derecik",
+        "Merkez",
+        "Şemdinli",
+        "Yüksekova"
+      ],
+      "district_overrides": {}
+    },
+    {
+      "plate": "31",
+      "name": "Hatay",
+      "dom_3deg": 36,
+      "utm_6deg": 37,
+      "districts": [
+        "Altınözü",
+        "Antakya",
+        "Arsuz",
+        "Belen",
+        "Defne",
+        "Dörtyol",
+        "Erzin",
+        "Hassa",
+        "İskenderun",
+        "Kırıkhan",
+        "Kumlu",
+        "Payas",
+        "Reyhanlı",
+        "Samandağ",
+        "Yayladağı"
+      ],
+      "district_overrides": {}
+    },
+    {
+      "plate": "32",
+      "name": "Isparta",
+      "dom_3deg": 30,
+      "utm_6deg": 36,
+      "districts": [
+        "Aksu",
+        "Atabey",
+        "Eğirdir",
+        "Gelendost",
+        "Gönen",
+        "Keçiborlu",
+        "Merkez",
+        "Senirkent",
+        "Sütçüler",
+        "Şarkikaraağaç",
+        "Uluborlu",
+        "Yalvaç",
+        "Yenişarbademli"
+      ],
+      "district_overrides": {}
+    },
+    {
+      "plate": "33",
+      "name": "Mersin",
+      "dom_3deg": 36,
+      "utm_6deg": 36,
+      "districts": [
+        "Akdeniz",
+        "Anamur",
+        "Aydıncık",
+        "Bozyazı",
+        "Çamlıyayla",
+        "Erdemli",
+        "Gülnar",
+        "Mezitli",
+        "Mut",
+        "Silifke",
+        "Tarsus",
+        "Toroslar",
+        "Yenişehir"
+      ],
+      "district_overrides": {
+        "Anamur": {
+          "dom_3deg": 33,
+          "utm_6deg": 36
+        },
+        "Aydıncık": {
+          "dom_3deg": 33,
+          "utm_6deg": 36
+        },
+        "Bozyazı": {
+          "dom_3deg": 33,
+          "utm_6deg": 36
+        },
+        "Erdemli": {
+          "dom_3deg": 33,
+          "utm_6deg": 36
+        },
+        "Gülnar": {
+          "dom_3deg": 33,
+          "utm_6deg": 36
+        },
+        "Mut": {
+          "dom_3deg": 33,
+          "utm_6deg": 36
+        },
+        "Silifke": {
+          "dom_3deg": 33,
+          "utm_6deg": 36
+        }
+      }
+    },
+    {
+      "plate": "34",
+      "name": "İstanbul",
+      "dom_3deg": 30,
+      "utm_6deg": 35,
+      "districts": [
+        "Adalar",
+        "Arnavutköy",
+        "Ataşehir",
+        "Avcılar",
+        "Bağcılar",
+        "Bahçelievler",
+        "Bakırköy",
+        "Başakşehir",
+        "Bayrampaşa",
+        "Beşiktaş",
+        "Beykoz",
+        "Beylikdüzü",
+        "Beyoğlu",
+        "Büyükçekmece",
+        "Çatalca",
+        "Çekmeköy",
+        "Esenler",
+        "Esenyurt",
+        "Eyüpsultan",
+        "Fatih",
+        "Gaziosmanpaşa",
+        "Güngören",
+        "Kadıköy",
+        "Kağıthane",
+        "Kartal",
+        "Küçükçekmece",
+        "Maltepe",
+        "Pendik",
+        "Sancaktepe",
+        "Sarıyer",
+        "Silivri",
+        "Sultanbeyli",
+        "Sultangazi",
+        "Şile",
+        "Şişli",
+        "Tuzla",
+        "Ümraniye",
+        "Üsküdar",
+        "Zeytinburnu"
+      ],
+      "district_overrides": {
+        "Büyükçekmece": {
+          "dom_3deg": 27,
+          "utm_6deg": 35
+        },
+        "Çatalca": {
+          "dom_3deg": 27,
+          "utm_6deg": 35
+        },
+        "Silivri": {
+          "dom_3deg": 27,
+          "utm_6deg": 35
+        }
+      }
+    },
+    {
+      "plate": "35",
+      "name": "İzmir",
+      "dom_3deg": 27,
+      "utm_6deg": 35,
+      "districts": [
+        "Aliağa",
+        "Balçova",
+        "Bayındır",
+        "Bayraklı",
+        "Bergama",
+        "Beydağ",
+        "Bornova",
+        "Buca",
+        "Çeşme",
+        "Çiğli",
+        "Dikili",
+        "Foça",
+        "Gaziemir",
+        "Güzelbahçe",
+        "Karabağlar",
+        "Karaburun",
+        "Karşıyaka",
+        "Kemalpaşa",
+        "Kınık",
+        "Kiraz",
+        "Konak",
+        "Menderes",
+        "Menemen",
+        "Narlıdere",
+        "Ödemiş",
+        "Seferihisar",
+        "Selçuk",
+        "Tire",
+        "Torbalı",
+        "Urla"
+      ],
+      "district_overrides": {}
+    },
+    {
+      "plate": "36",
+      "name": "Kars",
+      "dom_3deg": 42,
+      "utm_6deg": 38,
+      "districts": [
+        "Akyaka",
+        "Arpaçay",
+        "Digor",
+        "Kağızman",
+        "Merkez",
+        "Sarıkamış",
+        "Selim",
+        "Susuz"
+      ],
+      "district_overrides": {
+        "Akyaka": {
+          "dom_3deg": 45,
+          "utm_6deg": 38
+        },
+        "Arpaçay": {
+          "dom_3deg": 45,
+          "utm_6deg": 38
+        },
+        "Digor": {
+          "dom_3deg": 45,
+          "utm_6deg": 38
+        }
+      }
+    },
+    {
+      "plate": "37",
+      "name": "Kastamonu",
+      "dom_3deg": 33,
+      "utm_6deg": 36,
+      "districts": [
+        "Abana",
+        "Ağlı",
+        "Araç",
+        "Azdavay",
+        "Bozkurt",
+        "Cide",
+        "Çatalzeytin",
+        "Daday",
+        "Devrekani",
+        "Doğanyurt",
+        "Hanönü",
+        "İhsangazi",
+        "İnebolu",
+        "Küre",
+        "Merkez",
+        "Pınarbaşı",
+        "Seydiler",
+        "Şenpazar",
+        "Taşköprü",
+        "Tosya"
+      ],
+      "district_overrides": {}
+    },
+    {
+      "plate": "38",
+      "name": "Kayseri",
+      "dom_3deg": 36,
+      "utm_6deg": 36,
+      "districts": [
+        "Akkışla",
+        "Bünyan",
+        "Develi",
+        "Felahiye",
+        "Hacılar",
+        "İncesu",
+        "Kocasinan",
+        "Melikgazi",
+        "Özvatan",
+        "Pınarbaşı",
+        "Sarıoğlan",
+        "Sarız",
+        "Talas",
+        "Tomarza",
+        "Yahyalı",
+        "Yeşilhisar"
+      ],
+      "district_overrides": {
+        "Pınarbaşı": {
+          "dom_3deg": 36,
+          "utm_6deg": 37
+        },
+        "Sarız": {
+          "dom_3deg": 36,
+          "utm_6deg": 37
+        }
+      }
+    },
+    {
+      "plate": "39",
+      "name": "Kırklareli",
+      "dom_3deg": 27,
+      "utm_6deg": 35,
+      "districts": [
+        "Babaeski",
+        "Demirköy",
+        "Kofçaz",
+        "Lüleburgaz",
+        "Merkez",
+        "Pehlivanköy",
+        "Pınarhisar",
+        "Vize"
+      ],
+      "district_overrides": {}
+    },
+    {
+      "plate": "40",
+      "name": "Kırşehir",
+      "dom_3deg": 33,
+      "utm_6deg": 36,
+      "districts": [
+        "Akçakent",
+        "Akpınar",
+        "Boztepe",
+        "Çiçekdağı",
+        "Kaman",
+        "Merkez",
+        "Mucur"
+      ],
+      "district_overrides": {}
+    },
+    {
+      "plate": "41",
+      "name": "Kocaeli",
+      "dom_3deg": 30,
+      "utm_6deg": 35,
+      "districts": [
+        "Başiskele",
+        "Çayırova",
+        "Darıca",
+        "Derince",
+        "Dilovası",
+        "Gebze",
+        "Gölcük",
+        "İzmit",
+        "Kandıra",
+        "Karamürsel",
+        "Kartepe",
+        "Körfez"
+      ],
+      "district_overrides": {
+        "İzmit": {
+          "dom_3deg": 30,
+          "utm_6deg": 36
+        },
+        "Kandıra": {
+          "dom_3deg": 30,
+          "utm_6deg": 36
+        },
+        "Kartepe": {
+          "dom_3deg": 30,
+          "utm_6deg": 36
+        }
+      }
+    },
+    {
+      "plate": "42",
+      "name": "Konya",
+      "dom_3deg": 33,
+      "utm_6deg": 36,
+      "districts": [
+        "Ahırlı",
+        "Akören",
+        "Akşehir",
+        "Altınekin",
+        "Beyşehir",
+        "Bozkır",
+        "Cihanbeyli",
+        "Çeltik",
+        "Çumra",
+        "Derbent",
+        "Derebucak",
+        "Doğanhisar",
+        "Emirgazi",
+        "Ereğli",
+        "Güneysınır",
+        "Hadim",
+        "Halkapınar",
+        "Hüyük",
+        "Ilgın",
+        "Kadınhanı",
+        "Karapınar",
+        "Karatay",
+        "Kulu",
+        "Meram",
+        "Sarayönü",
+        "Selçuklu",
+        "Seydişehir",
+        "Taşkent",
+        "Tuzlukçu",
+        "Yalıhüyük",
+        "Yunak"
+      ],
+      "district_overrides": {
+        "Akşehir": {
+          "dom_3deg": 30,
+          "utm_6deg": 36
+        },
+        "Doğanhisar": {
+          "dom_3deg": 30,
+          "utm_6deg": 36
+        },
+        "Tuzlukçu": {
+          "dom_3deg": 30,
+          "utm_6deg": 36
+        },
+        "Yunak": {
+          "dom_3deg": 30,
+          "utm_6deg": 36
+        }
+      }
+    },
+    {
+      "plate": "43",
+      "name": "Kütahya",
+      "dom_3deg": 30,
+      "utm_6deg": 35,
+      "districts": [
+        "Altıntaş",
+        "Aslanapa",
+        "Çavdarhisar",
+        "Domaniç",
+        "Dumlupınar",
+        "Emet",
+        "Gediz",
+        "Hisarcık",
+        "Merkez",
+        "Pazarlar",
+        "Simav",
+        "Şaphane",
+        "Tavşanlı"
+      ],
+      "district_overrides": {
+        "Altıntaş": {
+          "dom_3deg": 30,
+          "utm_6deg": 36
+        },
+        "Dumlupınar": {
+          "dom_3deg": 30,
+          "utm_6deg": 36
+        }
+      }
+    },
+    {
+      "plate": "44",
+      "name": "Malatya",
+      "dom_3deg": 39,
+      "utm_6deg": 37,
+      "districts": [
+        "Akçadağ",
+        "Arapgir",
+        "Arguvan",
+        "Battalgazi",
+        "Darende",
+        "Doğanşehir",
+        "Doğanyol",
+        "Hekimhan",
+        "Kale",
+        "Kuluncak",
+        "Pütürge",
+        "Yazıhan",
+        "Yeşilyurt"
+      ],
+      "district_overrides": {
+        "Darende": {
+          "dom_3deg": 36,
+          "utm_6deg": 37
+        }
+      }
+    },
+    {
+      "plate": "45",
+      "name": "Manisa",
+      "dom_3deg": 27,
+      "utm_6deg": 35,
+      "districts": [
+        "Ahmetli",
+        "Akhisar",
+        "Alaşehir",
+        "Demirci",
+        "Gölmarmara",
+        "Gördes",
+        "Kırkağaç",
+        "Köprübaşı",
+        "Kula",
+        "Salihli",
+        "Sarıgöl",
+        "Saruhanlı",
+        "Selendi",
+        "Soma",
+        "Şehzadeler",
+        "Turgutlu",
+        "Yunusemre"
+      ],
+      "district_overrides": {
+        "Alaşehir": {
+          "dom_3deg": 30,
+          "utm_6deg": 35
+        },
+        "Demirci": {
+          "dom_3deg": 30,
+          "utm_6deg": 35
+        },
+        "Kula": {
+          "dom_3deg": 30,
+          "utm_6deg": 35
+        },
+        "Sarıgöl": {
+          "dom_3deg": 30,
+          "utm_6deg": 35
+        },
+        "Selendi": {
+          "dom_3deg": 30,
+          "utm_6deg": 35
+        }
+      }
+    },
+    {
+      "plate": "46",
+      "name": "Kahramanmaraş",
+      "dom_3deg": 36,
+      "utm_6deg": 37,
+      "districts": [
+        "Afşin",
+        "Andırın",
+        "Çağlayancerit",
+        "Dulkadiroğlu",
+        "Ekinözü",
+        "Elbistan",
+        "Göksun",
+        "Nurhak",
+        "Onikişubat",
+        "Pazarcık",
+        "Türkoğlu"
+      ],
+      "district_overrides": {}
+    },
+    {
+      "plate": "47",
+      "name": "Mardin",
+      "dom_3deg": 42,
+      "utm_6deg": 37,
+      "districts": [
+        "Artuklu",
+        "Dargeçit",
+        "Derik",
+        "Kızıltepe",
+        "Mazıdağı",
+        "Midyat",
+        "Nusaybin",
+        "Ömerli",
+        "Savur",
+        "Yeşilli"
+      ],
+      "district_overrides": {
+        "Derik": {
+          "dom_3deg": 39,
+          "utm_6deg": 37
+        },
+        "Mazıdağı": {
+          "dom_3deg": 39,
+          "utm_6deg": 37
+        },
+        "Kızıltepe": {
+          "dom_3deg": 42,
+          "utm_6deg": 37
+        }
+      }
+    },
+    {
+      "plate": "48",
+      "name": "Muğla",
+      "dom_3deg": 27,
+      "utm_6deg": 35,
+      "districts": [
+        "Bodrum",
+        "Dalaman",
+        "Datça",
+        "Fethiye",
+        "Kavaklıdere",
+        "Köyceğiz",
+        "Marmaris",
+        "Menteşe",
+        "Milas",
+        "Ortaca",
+        "Seydikemer",
+        "Ula",
+        "Yatağan"
+      ],
+      "district_overrides": {
+        "Dalaman": {
+          "dom_3deg": 30,
+          "utm_6deg": 35
+        },
+        "Fethiye": {
+          "dom_3deg": 30,
+          "utm_6deg": 35
+        },
+        "Köyceğiz": {
+          "dom_3deg": 30,
+          "utm_6deg": 35
+        },
+        "Ortaca": {
+          "dom_3deg": 30,
+          "utm_6deg": 35
+        },
+        "Seydikemer": {
+          "dom_3deg": 30,
+          "utm_6deg": 35
+        }
+      }
+    },
+    {
+      "plate": "49",
+      "name": "Muş",
+      "dom_3deg": 42,
+      "utm_6deg": 37,
+      "districts": [
+        "Bulanık",
+        "Hasköy",
+        "Korkut",
+        "Malazgirt",
+        "Merkez",
+        "Varto"
+      ],
+      "district_overrides": {
+        "Bulanık": {
+          "dom_3deg": 42,
+          "utm_6deg": 38
+        },
+        "Malazgirt": {
+          "dom_3deg": 42,
+          "utm_6deg": 38
+        }
+      }
+    },
+    {
+      "plate": "50",
+      "name": "Nevşehir",
+      "dom_3deg": 36,
+      "utm_6deg": 36,
+      "districts": [
+        "Acıgöl",
+        "Avanos",
+        "Derinkuyu",
+        "Gülşehir",
+        "Hacıbektaş",
+        "Kozaklı",
+        "Merkez",
+        "Ürgüp"
+      ],
+      "district_overrides": {
+        "Acıgöl": {
+          "dom_3deg": 33,
+          "utm_6deg": 36
+        }
+      }
+    },
+    {
+      "plate": "51",
+      "name": "Niğde",
+      "dom_3deg": 36,
+      "utm_6deg": 36,
+      "districts": [
+        "Altunhisar",
+        "Bor",
+        "Çamardı",
+        "Çiftlik",
+        "Merkez",
+        "Ulukışla"
+      ],
+      "district_overrides": {
+        "Altunhisar": {
+          "dom_3deg": 33,
+          "utm_6deg": 36
+        },
+        "Ulukışla": {
+          "dom_3deg": 33,
+          "utm_6deg": 36
+        }
+      }
+    },
+    {
+      "plate": "52",
+      "name": "Ordu",
+      "dom_3deg": 39,
+      "utm_6deg": 37,
+      "districts": [
+        "Akkuş",
+        "Altınordu",
+        "Aybastı",
+        "Çamaş",
+        "Çatalpınar",
+        "Çaybaşı",
+        "Fatsa",
+        "Gölköy",
+        "Gülyalı",
+        "Gürgentepe",
+        "İkizce",
+        "Kabadüz",
+        "Kabataş",
+        "Korgan",
+        "Kumru",
+        "Mesudiye",
+        "Perşembe",
+        "Ulubey",
+        "Ünye"
+      ],
+      "district_overrides": {
+        "Ünye": {
+          "dom_3deg": 36,
+          "utm_6deg": 37
+        },
+        "Fatsa": {
+          "dom_3deg": 36,
+          "utm_6deg": 37
+        },
+        "Akkuş": {
+          "dom_3deg": 36,
+          "utm_6deg": 37
+        },
+        "Çaybaşı": {
+          "dom_3deg": 36,
+          "utm_6deg": 37
+        },
+        "İkizce": {
+          "dom_3deg": 36,
+          "utm_6deg": 37
+        }
+      }
+    },
+    {
+      "plate": "53",
+      "name": "Rize",
+      "dom_3deg": 42,
+      "utm_6deg": 37,
+      "districts": [
+        "Ardeşen",
+        "Çamlıhemşin",
+        "Çayeli",
+        "Derepazarı",
+        "Fındıklı",
+        "Güneysu",
+        "Hemşin",
+        "İkizdere",
+        "İyidere",
+        "Kalkandere",
+        "Merkez",
+        "Pazar"
+      ],
+      "district_overrides": {}
+    },
+    {
+      "plate": "54",
+      "name": "Sakarya",
+      "dom_3deg": 30,
+      "utm_6deg": 36,
+      "districts": [
+        "Adapazarı",
+        "Akyazı",
+        "Arifiye",
+        "Erenler",
+        "Ferizli",
+        "Geyve",
+        "Hendek",
+        "Karapürçek",
+        "Karasu",
+        "Kaynarca",
+        "Kocaali",
+        "Pamukova",
+        "Sapanca",
+        "Serdivan",
+        "Söğütlü",
+        "Taraklı"
+      ],
+      "district_overrides": {}
+    },
+    {
+      "plate": "55",
+      "name": "Samsun",
+      "dom_3deg": 36,
+      "utm_6deg": 37,
+      "districts": [
+        "19 Mayıs",
+        "Alaçam",
+        "Asarcık",
+        "Atakum",
+        "Ayvacık",
+        "Bafra",
+        "Canik",
+        "Çarşamba",
+        "Havza",
+        "İlkadım",
+        "Kavak",
+        "Ladik",
+        "Salıpazarı",
+        "Tekkeköy",
+        "Terme",
+        "Vezirköprü",
+        "Yakakent"
+      ],
+      "district_overrides": {
+        "Alaçam": {
+          "dom_3deg": 36,
+          "utm_6deg": 36
+        },
+        "Bafra": {
+          "dom_3deg": 36,
+          "utm_6deg": 36
+        },
+        "Havza": {
+          "dom_3deg": 36,
+          "utm_6deg": 36
+        },
+        "Vezirköprü": {
+          "dom_3deg": 36,
+          "utm_6deg": 36
+        },
+        "Yakakent": {
+          "dom_3deg": 36,
+          "utm_6deg": 36
+        }
+      }
+    },
+    {
+      "plate": "56",
+      "name": "Siirt",
+      "dom_3deg": 42,
+      "utm_6deg": 37,
+      "districts": [
+        "Baykan",
+        "Eruh",
+        "Kurtalan",
+        "Merkez",
+        "Pervari",
+        "Şirvan",
+        "Tillo"
+      ],
+      "district_overrides": {
+        "Eruh": {
+          "dom_3deg": 42,
+          "utm_6deg": 38
+        },
+        "Pervari": {
+          "dom_3deg": 42,
+          "utm_6deg": 38
+        },
+        "Şirvan": {
+          "dom_3deg": 42,
+          "utm_6deg": 38
+        }
+      }
+    },
+    {
+      "plate": "57",
+      "name": "Sinop",
+      "dom_3deg": 36,
+      "utm_6deg": 36,
+      "districts": [
+        "Ayancık",
+        "Boyabat",
+        "Dikmen",
+        "Durağan",
+        "Erfelek",
+        "Gerze",
+        "Merkez",
+        "Saraydüzü",
+        "Türkeli"
+      ],
+      "district_overrides": {
+        "Ayancık": {
+          "dom_3deg": 33,
+          "utm_6deg": 36
+        },
+        "Türkeli": {
+          "dom_3deg": 33,
+          "utm_6deg": 36
+        }
+      }
+    },
+    {
+      "plate": "58",
+      "name": "Sivas",
+      "dom_3deg": 36,
+      "utm_6deg": 37,
+      "districts": [
+        "Akıncılar",
+        "Altınyayla",
+        "Divriği",
+        "Doğanşar",
+        "Gemerek",
+        "Gölova",
+        "Gürün",
+        "Hafik",
+        "İmranlı",
+        "Kangal",
+        "Koyulhisar",
+        "Merkez",
+        "Suşehri",
+        "Şarkışla",
+        "Ulaş",
+        "Yıldızeli",
+        "Zara"
+      ],
+      "district_overrides": {
+        "Akıncılar": {
+          "dom_3deg": 39,
+          "utm_6deg": 37
+        },
+        "Divriği": {
+          "dom_3deg": 39,
+          "utm_6deg": 37
+        },
+        "Gölova": {
+          "dom_3deg": 39,
+          "utm_6deg": 37
+        },
+        "İmranlı": {
+          "dom_3deg": 39,
+          "utm_6deg": 37
+        },
+        "Koyulhisar": {
+          "dom_3deg": 39,
+          "utm_6deg": 37
+        },
+        "Suşehri": {
+          "dom_3deg": 39,
+          "utm_6deg": 37
+        },
+        "Zara": {
+          "dom_3deg": 39,
+          "utm_6deg": 37
+        }
+      }
+    },
+    {
+      "plate": "59",
+      "name": "Tekirdağ",
+      "dom_3deg": 27,
+      "utm_6deg": 35,
+      "districts": [
+        "Çerkezköy",
+        "Çorlu",
+        "Ergene",
+        "Hayrabolu",
+        "Kapaklı",
+        "Malkara",
+        "Marmaraereğlisi",
+        "Muratlı",
+        "Saray",
+        "Süleymanpaşa",
+        "Şarköy"
+      ],
+      "district_overrides": {}
+    },
+    {
+      "plate": "60",
+      "name": "Tokat",
+      "dom_3deg": 36,
+      "utm_6deg": 37,
+      "districts": [
+        "Almus",
+        "Artova",
+        "Başçiftlik",
+        "Erbaa",
+        "Merkez",
+        "Niksar",
+        "Pazar",
+        "Reşadiye",
+        "Sulusaray",
+        "Turhal",
+        "Yeşilyurt",
+        "Zile"
+      ],
+      "district_overrides": {
+        "Turhal": {
+          "dom_3deg": 36,
+          "utm_6deg": 36
+        },
+        "Zile": {
+          "dom_3deg": 36,
+          "utm_6deg": 36
+        }
+      }
+    },
+    {
+      "plate": "61",
+      "name": "Trabzon",
+      "dom_3deg": 39,
+      "utm_6deg": 37,
+      "districts": [
+        "Akçaabat",
+        "Araklı",
+        "Arsin",
+        "Beşikdüzü",
+        "Çarşıbaşı",
+        "Çaykara",
+        "Dernekpazarı",
+        "Düzköy",
+        "Hayrat",
+        "Köprübaşı",
+        "Maçka",
+        "Of",
+        "Ortahisar",
+        "Sürmene",
+        "Şalpazarı",
+        "Tonya",
+        "Vakfıkebir",
+        "Yomra"
+      ],
+      "district_overrides": {}
+    },
+    {
+      "plate": "62",
+      "name": "Tunceli",
+      "dom_3deg": 39,
+      "utm_6deg": 37,
+      "districts": [
+        "Çemişgezek",
+        "Hozat",
+        "Mazgirt",
+        "Merkez",
+        "Nazımiye",
+        "Ovacık",
+        "Pertek",
+        "Pülümür"
+      ],
+      "district_overrides": {}
+    },
+    {
+      "plate": "63",
+      "name": "Şanlıurfa",
+      "dom_3deg": 39,
+      "utm_6deg": 37,
+      "districts": [
+        "Akçakale",
+        "Birecik",
+        "Bozova",
+        "Ceylanpınar",
+        "Eyyübiye",
+        "Halfeti",
+        "Haliliye",
+        "Harran",
+        "Hilvan",
+        "Karaköprü",
+        "Siverek",
+        "Suruç",
+        "Viranşehir"
+      ],
+      "district_overrides": {}
+    },
+    {
+      "plate": "64",
+      "name": "Uşak",
+      "dom_3deg": 30,
+      "utm_6deg": 35,
+      "districts": [
+        "Banaz",
+        "Eşme",
+        "Karahallı",
+        "Merkez",
+        "Sivaslı",
+        "Ulubey"
+      ],
+      "district_overrides": {}
+    },
+    {
+      "plate": "65",
+      "name": "Van",
+      "dom_3deg": 42,
+      "utm_6deg": 38,
+      "districts": [
+        "Bahçesaray",
+        "Başkale",
+        "Çaldıran",
+        "Çatak",
+        "Edremit",
+        "Erciş",
+        "Gevaş",
+        "Gürpınar",
+        "İpekyolu",
+        "Muradiye",
+        "Özalp",
+        "Saray",
+        "Tuşba"
+      ],
+      "district_overrides": {
+        "Başkale": {
+          "dom_3deg": 45,
+          "utm_6deg": 38
+        },
+        "Çaldıran": {
+          "dom_3deg": 45,
+          "utm_6deg": 38
+        },
+        "Özalp": {
+          "dom_3deg": 45,
+          "utm_6deg": 38
+        },
+        "Saray": {
+          "dom_3deg": 45,
+          "utm_6deg": 38
+        }
+      }
+    },
+    {
+      "plate": "66",
+      "name": "Yozgat",
+      "dom_3deg": 36,
+      "utm_6deg": 36,
+      "districts": [
+        "Akdağmadeni",
+        "Aydıncık",
+        "Boğazlıyan",
+        "Çandır",
+        "Çayıralan",
+        "Çekerek",
+        "Kadışehri",
+        "Merkez",
+        "Saraykent",
+        "Sarıkaya",
+        "Sorgun",
+        "Şefaatli",
+        "Yenifakılı",
+        "Yerköy"
+      ],
+      "district_overrides": {
+        "Yerköy": {
+          "dom_3deg": 33,
+          "utm_6deg": 36
+        }
+      }
+    },
+    {
+      "plate": "67",
+      "name": "Zonguldak",
+      "dom_3deg": 33,
+      "utm_6deg": 36,
+      "districts": [
+        "Alaplı",
+        "Çaycuma",
+        "Devrek",
+        "Gökçebey",
+        "Karadeniz Ereğli",
+        "Kilimli",
+        "Kozlu",
+        "Merkez"
+      ],
+      "district_overrides": {
+        "Alaplı": {
+          "dom_3deg": 30,
+          "utm_6deg": 36
+        },
+        "Karadeniz Ereğli": {
+          "dom_3deg": 30,
+          "utm_6deg": 36
+        }
+      }
+    },
+    {
+      "plate": "68",
+      "name": "Aksaray",
+      "dom_3deg": 33,
+      "utm_6deg": 36,
+      "districts": [
+        "Ağaçören",
+        "Eskil",
+        "Gülağaç",
+        "Güzelyurt",
+        "Merkez",
+        "Ortaköy",
+        "Sarıyahşi",
+        "Sultanhanı"
+      ],
+      "district_overrides": {}
+    },
+    {
+      "plate": "69",
+      "name": "Bayburt",
+      "dom_3deg": 39,
+      "utm_6deg": 37,
+      "districts": [
+        "Aydıntepe",
+        "Demirözü",
+        "Merkez"
+      ],
+      "district_overrides": {}
+    },
+    {
+      "plate": "70",
+      "name": "Karaman",
+      "dom_3deg": 33,
+      "utm_6deg": 36,
+      "districts": [
+        "Ayrancı",
+        "Başyayla",
+        "Ermenek",
+        "Kazımkarabekir",
+        "Merkez",
+        "Sarıveliler"
+      ],
+      "district_overrides": {}
+    },
+    {
+      "plate": "71",
+      "name": "Kırıkkale",
+      "dom_3deg": 33,
+      "utm_6deg": 36,
+      "districts": [
+        "Bahşılı",
+        "Balışeyh",
+        "Çelebi",
+        "Delice",
+        "Karakeçili",
+        "Keskin",
+        "Merkez",
+        "Sulakyurt",
+        "Yahşihan"
+      ],
+      "district_overrides": {}
+    },
+    {
+      "plate": "72",
+      "name": "Batman",
+      "dom_3deg": 42,
+      "utm_6deg": 37,
+      "districts": [
+        "Beşiri",
+        "Gercüş",
+        "Hasankeyf",
+        "Kozluk",
+        "Merkez",
+        "Sason"
+      ],
+      "district_overrides": {}
+    },
+    {
+      "plate": "73",
+      "name": "Şırnak",
+      "dom_3deg": 42,
+      "utm_6deg": 38,
+      "districts": [
+        "Beytüşşebap",
+        "Cizre",
+        "Güçlükonak",
+        "İdil",
+        "Merkez",
+        "Silopi",
+        "Uludere"
+      ],
+      "district_overrides": {
+        "İdil": {
+          "dom_3deg": 42,
+          "utm_6deg": 37
+        },
+        "Güçlükonak": {
+          "dom_3deg": 42,
+          "utm_6deg": 37
+        }
+      }
+    },
+    {
+      "plate": "74",
+      "name": "Bartın",
+      "dom_3deg": 33,
+      "utm_6deg": 36,
+      "districts": [
+        "Amasra",
+        "Kurucaşile",
+        "Merkez",
+        "Ulus"
+      ],
+      "district_overrides": {}
+    },
+    {
+      "plate": "75",
+      "name": "Ardahan",
+      "dom_3deg": 42,
+      "utm_6deg": 38,
+      "districts": [
+        "Çıldır",
+        "Damal",
+        "Göle",
+        "Hanak",
+        "Merkez",
+        "Posof"
+      ],
+      "district_overrides": {}
+    },
+    {
+      "plate": "76",
+      "name": "Iğdır",
+      "dom_3deg": 45,
+      "utm_6deg": 38,
+      "districts": [
+        "Aralık",
+        "Karakoyunlu",
+        "Merkez",
+        "Tuzluca"
+      ],
+      "district_overrides": {
+        "Tuzluca": {
+          "dom_3deg": 42,
+          "utm_6deg": 38
+        }
+      }
+    },
+    {
+      "plate": "77",
+      "name": "Yalova",
+      "dom_3deg": 30,
+      "utm_6deg": 35,
+      "districts": [
+        "Altınova",
+        "Armutlu",
+        "Çınarcık",
+        "Çiftlikköy",
+        "Merkez",
+        "Termal"
+      ],
+      "district_overrides": {}
+    },
+    {
+      "plate": "78",
+      "name": "Karabük",
+      "dom_3deg": 33,
+      "utm_6deg": 36,
+      "districts": [
+        "Eflani",
+        "Eskipazar",
+        "Merkez",
+        "Ovacık",
+        "Safranbolu",
+        "Yenice"
+      ],
+      "district_overrides": {}
+    },
+    {
+      "plate": "79",
+      "name": "Kilis",
+      "dom_3deg": 36,
+      "utm_6deg": 37,
+      "districts": [
+        "Elbeyli",
+        "Merkez",
+        "Musabeyli",
+        "Polateli"
+      ],
+      "district_overrides": {}
+    },
+    {
+      "plate": "80",
+      "name": "Osmaniye",
+      "dom_3deg": 36,
+      "utm_6deg": 37,
+      "districts": [
+        "Bahçe",
+        "Düziçi",
+        "Hasanbeyli",
+        "Kadirli",
+        "Merkez",
+        "Sumbas",
+        "Toprakkale"
+      ],
+      "district_overrides": {}
+    },
+    {
+      "plate": "81",
+      "name": "Düzce",
+      "dom_3deg": 30,
+      "utm_6deg": 36,
+      "districts": [
+        "Akçakoca",
+        "Cumayeri",
+        "Çilimli",
+        "Gölyaka",
+        "Gümüşova",
+        "Kaynaşlı",
+        "Merkez",
+        "Yığılca"
+      ],
+      "district_overrides": {
+        "Yığılca": {
+          "dom_3deg": 33,
+          "utm_6deg": 36
+        }
+      }
+    }
+  ]
+}

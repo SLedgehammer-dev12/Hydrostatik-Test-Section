@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="55%" stop-color="#1e3a5f"/>
+      <stop offset="100%" stop-color="#0d4f6b"/>
+    </linearGradient>
+    <linearGradient id="pipeGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="50%" stop-color="#60a5fa"/>
+      <stop offset="100%" stop-color="#2dd4bf"/>
+    </linearGradient>
+    <linearGradient id="waterFill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0ea5e9" stop-opacity="0.38"/>
+      <stop offset="100%" stop-color="#0284c7" stop-opacity="0.06"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#bgGrad)" stroke="#38bdf8" stroke-opacity="0.28" stroke-width="6"/>
+
+  <!-- Subtle blueprint grid -->
+  <g stroke="#94a3b8" stroke-opacity="0.14" stroke-width="2">
+    <line x1="76" y1="140" x2="436" y2="140"/>
+    <line x1="76" y1="220" x2="436" y2="220"/>
+    <line x1="76" y1="300" x2="436" y2="300"/>
+    <line x1="76" y1="380" x2="436" y2="380"/>
+    <line x1="168" y1="100" x2="168" y2="412"/>
+    <line x1="256" y1="100" x2="256" y2="412"/>
+    <line x1="344" y1="100" x2="344" y2="412"/>
+  </g>
+
+  <!-- Section boundary split gates -->
+  <g stroke="#f59e0b" stroke-width="6" stroke-dasharray="12 10" stroke-linecap="round">
+    <line x1="194" y1="118" x2="194" y2="394"/>
+    <line x1="336" y1="118" x2="336" y2="394"/>
+  </g>
+
+  <!-- Hydrostatic elevation fill -->
+  <path d="M 74 328 L 136 270 L 194 282 L 266 196 L 336 254 L 398 208 L 438 228 L 438 394 L 74 394 Z" fill="url(#waterFill)"/>
+
+  <!-- 3D-styled pipeline elevation path -->
+  <path d="M 74 328 L 136 270 L 194 282 L 266 196 L 336 254 L 398 208 L 438 228"
+        fill="none" stroke="#0f172a" stroke-width="34" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 74 328 L 136 270 L 194 282 L 266 196 L 336 254 L 398 208 L 438 228"
+        fill="none" stroke="url(#pipeGrad)" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 74 324 L 136 266 L 194 278 L 266 192 L 336 250 L 398 204 L 438 224"
+        fill="none" stroke="#e0f2fe" stroke-opacity="0.72" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Section header rings -->
+  <circle cx="194" cy="282" r="17" fill="#f59e0b" stroke="#ffffff" stroke-width="5"/>
+  <circle cx="336" cy="254" r="17" fill="#a855f7" stroke="#ffffff" stroke-width="5"/>
+
+  <!-- Endpoint flanges -->
+  <circle cx="74" cy="328" r="13" fill="#38bdf8" stroke="#ffffff" stroke-width="4"/>
+  <circle cx="438" cy="228" r="13" fill="#2dd4bf" stroke="#ffffff" stroke-width="4"/>
+
+  <!-- Water drop badge at top right -->
+  <path d="M 398 92 C 398 92 426 125 426 144 C 426 160 413 172 398 172 C 383 172 370 160 370 144 C 370 125 398 92 398 92 Z"
+        fill="#38bdf8" stroke="#ffffff" stroke-width="5"/>
+</svg>

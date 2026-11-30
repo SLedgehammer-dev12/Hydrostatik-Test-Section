@@ -1,0 +1,19 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.coverage
+.venv/
+venv/
+node_modules/
+frontend/dist/
+build/
+dist/
+release/
+dmg_stage/
+HydroSection.app/
+*.dmg
+*.exe
+.DS_Store
+*.dxf.tmp
+hizan hesaplama 21.09.2026.pdf

@@ -1,0 +1,197 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from section_engine.domain.alignment import populate_3d_alignment
+from section_engine.domain.models import (
+    ElevationPoint,
+    HorizontalCurve,
+    LocationClassZone,
+    PipelineProfile,
+    SpecialFeature,
+    WallThicknessSegment,
+    WaterSourcePoint,
+    format_kp,
+)
+
+from .common import ParsedSheet, SheetSummary
+from .dwg_dxf_parser import parse_cad_file
+from .image_parser import parse_image_file
+from .pdf_parser import parse_pdf_file
+from .table_parser import parse_table_file
+
+CAD_EXTS = {".dwg", ".dxf"}
+PDF_EXTS = {".pdf"}
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
+TABLE_EXTS = {".xlsx", ".xls", ".csv"}
+
+
+def parse_single_file(file_path: str | Path, original_name: str | None = None) -> ParsedSheet:
+    path = Path(file_path)
+    ext = path.suffix.lower()
+    if ext in CAD_EXTS:
+        return parse_cad_file(path, original_name=original_name)
+    if ext in PDF_EXTS:
+        return parse_pdf_file(path, original_name=original_name)
+    if ext in IMAGE_EXTS:
+        return parse_image_file(path, original_name=original_name)
+    if ext in TABLE_EXTS:
+        return parse_table_file(path, original_name=original_name)
+    raise ValueError(f"Desteklenmeyen dosya formatı: {ext}")
+
+
+def _merge_wt_segments(segments: list[WallThicknessSegment]) -> list[WallThicknessSegment]:
+    if not segments:
+        return []
+    ordered = sorted(segments, key=lambda s: (s.start_kp_m, s.end_kp_m))
+    merged: list[WallThicknessSegment] = [ordered[0]]
+    for seg in ordered[1:]:
+        prev = merged[-1]
+        if (
+            abs(prev.wall_thickness_mm - seg.wall_thickness_mm) < 0.05
+            and seg.start_kp_m <= prev.end_kp_m + 25.0
+        ):
+            merged[-1] = prev.model_copy(
+                update={"end_kp_m": max(prev.end_kp_m, seg.end_kp_m)}
+            )
+        else:
+            if seg.start_kp_m < prev.end_kp_m:
+                seg = seg.model_copy(update={"start_kp_m": prev.end_kp_m})
+            if seg.end_kp_m >= seg.start_kp_m:
+                merged.append(seg)
+    return merged
+
+
+def merge_parsed_sheets(
+    sheets: list[ParsedSheet],
+    project_name: str = "Boru Hattı Projesi",
+) -> tuple[PipelineProfile, list[SheetSummary]]:
+    """Sort sheets by KP range, deduplicate overlapping boundaries, and build one PipelineProfile."""
+    summaries = [s.to_summary() for s in sheets]
+    ordered = sorted(
+        sheets,
+        key=lambda s: (min((p.kp_m for p in s.points), default=float("inf")), s.filename),
+    )
+
+    warnings: list[str] = []
+    all_points: list[ElevationPoint] = []
+    all_wt: list[WallThicknessSegment] = []
+    all_cls: list[LocationClassZone] = []
+    all_feats: list[SpecialFeature] = []
+    all_waters: list[WaterSourcePoint] = []
+    all_curves: list[HorizontalCurve] = []
+
+    od_mm: float | None = None
+    smys_mpa: float | None = None
+    material_grade: str | None = None
+    design_p: float | None = None
+    default_cls: int | None = None
+
+    prev_max_kp: float | None = None
+    prev_name: str | None = None
+
+    for sheet in ordered:
+        warnings.extend(sheet.warnings)
+        if sheet.points:
+            s_min = min(p.kp_m for p in sheet.points)
+            s_max = max(p.kp_m for p in sheet.points)
+            if prev_max_kp is not None:
+                gap = s_min - prev_max_kp
+                if gap > 50.0:
+                    warnings.append(
+                        f"Pafta boşluğu: {prev_name} ({format_kp(prev_max_kp)}) ile "
+                        f"{sheet.filename} ({format_kp(s_min)}) arasında {gap:.0f} m boşluk var."
+                    )
+                elif gap < -50.0:
+                    warnings.append(
+                        f"Pafta çakışması: {prev_name} ve {sheet.filename} "
+                        f"{abs(gap):.0f} m boyunca çakışıyor; ortak KP noktaları tekilleştirildi."
+                    )
+            prev_max_kp = max(prev_max_kp or s_max, s_max)
+            prev_name = sheet.filename
+            all_points.extend(sheet.points)
+
+        all_wt.extend(sheet.wt_segments)
+        all_cls.extend(sheet.class_zones)
+        all_feats.extend(sheet.features)
+        all_waters.extend(sheet.water_sources)
+        all_curves.extend(sheet.horizontal_curves)
+
+        od_mm = od_mm or sheet.od_mm
+        smys_mpa = smys_mpa or sheet.smys_mpa
+        material_grade = material_grade or sheet.material_grade
+        design_p = design_p or sheet.design_pressure_bar
+        default_cls = default_cls or sheet.default_location_class
+
+    # Sort & deduplicate points by kp_m within 0.5 m
+    all_points.sort(key=lambda p: (p.kp_m, -p.confidence))
+    dedup_points: list[ElevationPoint] = []
+    for pt in all_points:
+        if not dedup_points or abs(pt.kp_m - dedup_points[-1].kp_m) > 0.5:
+            dedup_points.append(pt)
+
+    merged_wt = _merge_wt_segments(all_wt)
+    # Deduplicate features within 25 m
+    all_feats.sort(key=lambda f: (f.kp_start_m, f.feature_type))
+    dedup_feats: list[SpecialFeature] = []
+    for f in all_feats:
+        if not dedup_feats or abs(f.kp_start_m - dedup_feats[-1].kp_start_m) > 25.0 or f.feature_type != dedup_feats[-1].feature_type:
+            dedup_feats.append(f)
+
+    all_waters.sort(key=lambda w: w.kp_m)
+    dedup_waters: list[WaterSourcePoint] = []
+    for w in all_waters:
+        if not dedup_waters or abs(w.kp_m - dedup_waters[-1].kp_m) > 25.0:
+            dedup_waters.append(w)
+
+    # Sort & deduplicate horizontal curves (SOME nodes) by Easting/Northing or (some_no, kp_m)
+    all_curves.sort(key=lambda c: (c.to_kp_m if c.to_kp_m is not None else c.kp_m))
+    dedup_curves: list[HorizontalCurve] = []
+    seen_curve_keys: set[tuple] = set()
+    for c in all_curves:
+        key = (
+            ("xy", round(c.easting_m, 1), round(c.northing_m, 1))
+            if c.easting_m is not None and c.northing_m is not None
+            else ("kp", c.some_no, round(c.kp_m, 1))
+        )
+        if key not in seen_curve_keys:
+            seen_curve_keys.add(key)
+            dedup_curves.append(c)
+
+    dedup_points = populate_3d_alignment(dedup_points, dedup_curves)
+
+    avg_conf = (
+        sum(s.confidence for s in ordered) / len(ordered) if ordered else 0.0
+    )
+    default_wt = merged_wt[0].wall_thickness_mm if merged_wt else 10.0
+
+    profile = PipelineProfile(
+        project_name=project_name,
+        od_mm=od_mm or 406.4,
+        default_wall_thickness_mm=default_wt,
+        smys_mpa=smys_mpa or 415.0,
+        material_grade=material_grade or "API 5L PSL2 X60",
+        design_pressure_bar=design_p or 75.0,
+        default_location_class=default_cls or 1,
+        points=dedup_points,
+        wt_segments=merged_wt,
+        class_zones=sorted(all_cls, key=lambda c: c.start_kp_m),
+        features=dedup_feats,
+        water_sources=dedup_waters,
+        horizontal_curves=dedup_curves,
+        source_files=[s.filename for s in ordered],
+        warnings=list(dict.fromkeys(warnings)),
+        confidence=round(avg_conf, 3),
+    )
+    return profile, summaries
+
+
+def parse_and_merge_files(
+    files: list[tuple[str | Path, str]],
+    project_name: str = "Boru Hattı Projesi",
+) -> tuple[PipelineProfile, list[SheetSummary]]:
+    """Parse multiple uploaded files and merge them into a unified KP-sorted PipelineProfile."""
+    sheets: list[ParsedSheet] = []
+    for fpath, orig_name in files:
+        sheets.append(parse_single_file(fpath, original_name=orig_name))
+    return merge_parsed_sheets(sheets, project_name=project_name)
