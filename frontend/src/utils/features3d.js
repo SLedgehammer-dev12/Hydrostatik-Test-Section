@@ -38,9 +38,7 @@ export function createLabelSprite(title, subtitle, accentHex, track) {
   return sprite;
 }
 
-let _cachedWaterTex = null;
-function getSharedWaterTexture() {
-  if (_cachedWaterTex) return _cachedWaterTex;
+function createWaterTexture(track) {
   const canvas = document.createElement('canvas');
   canvas.width = 256;
   canvas.height = 256;
@@ -64,12 +62,11 @@ function getSharedWaterTexture() {
     }
   }
 
-  const tex = new THREE.CanvasTexture(canvas);
+  const tex = track(new THREE.CanvasTexture(canvas));
   tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(1, 5);
   tex.colorSpace = THREE.SRGBColorSpace;
-  _cachedWaterTex = tex;
   return tex;
 }
 
@@ -188,7 +185,7 @@ export function buildFeature3D(
   if (ftype === 'wet_stream') {
     labelAccent = '#0ea5e9';
     const streamW = Math.max(crossingW, isTrueScale ? 6.0 : 4.8);
-    const waterTex = getSharedWaterTexture();
+    const waterTex = createWaterTexture(track);
     const pebbleMat = track(new THREE.MeshStandardMaterial({ color: 0x78716c, roughness: 0.94 }));
     const riprapMat = track(new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.88 }));
     const waterMat = track(

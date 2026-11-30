@@ -1,5 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { FileSpreadsheet, FileText, Layers, FileJson, BookOpenCheck, Globe, MapPin, Search } from 'lucide-react';
+import {
+  FileSpreadsheet,
+  FileText,
+  Layers,
+  FileJson,
+  BookOpenCheck,
+  Globe,
+  MapPin,
+  Search,
+  Download,
+} from 'lucide-react';
 
 function trLower(s) {
   return String(s || '').toLocaleLowerCase('tr-TR');
@@ -132,6 +142,7 @@ export default function ExportPanel({ profile, plan }) {
   }, [searchQuery, provinces]);
 
   const isUtm6 = crsConfig.crs_type === 'WGS84_UTM6' || crsConfig.crs_type === 'ED50_UTM6';
+  const kmzDisabled = !!downloading || (kmzPreview !== null && !kmzPreview.has_utm_coords);
 
   const triggerDownload = async (endpoint, filename, key, extraPayload = {}) => {
     setDownloading(key);
@@ -154,7 +165,7 @@ export default function ExportPanel({ profile, plan }) {
       document.body.appendChild(a);
       a.click();
       a.remove();
-      URL.revokeObjectURL(url);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (err) {
       setError(err.message || 'Dışa aktarım sırasında hata oluştu.');
     } finally {
@@ -162,331 +173,369 @@ export default function ExportPanel({ profile, plan }) {
     }
   };
 
+  const exportItems = [
+    {
+      key: 'detailed_pdf',
+      primary: true,
+      icon: BookOpenCheck,
+      title: 'Kurumsal NGTL 5007 Hesap ve Kesit Raporu',
+      ext: '.PDF',
+      desc: 'Kapak, özet tablo, her bölüm için formüllü SMYS/P-V hesap sayfası ve 2D basınç zarfı çizimleri',
+      disabled: !!downloading,
+      onClick: () =>
+        triggerDownload(
+          '/api/export/detailed-report',
+          'hidrostatik_test_detayli_hesap_raporu.pdf',
+          'detailed_pdf',
+          { report_meta: reportMeta }
+        ),
+    },
+    {
+      key: 'pdf',
+      primary: false,
+      icon: FileText,
+      title: 'A3 Plan–Profil Özet Test Paftası',
+      ext: '.PDF',
+      desc: 'Yatay A3 formatında kot profili, bölüm sınırları ve özet tablo paftası',
+      disabled: !!downloading,
+      onClick: () => triggerDownload('/api/export/pdf', 'hidrostatik_test_profil_paftasi.pdf', 'pdf'),
+    },
+    {
+      key: 'xlsx',
+      primary: false,
+      icon: FileSpreadsheet,
+      title: 'Mühendislik Hesap Çalışma Kitabı (7 Sekme)',
+      ext: '.XLSX',
+      desc: 'Formüllü bölüm özeti, NGTL 5.5 A-B tablosu, WT dağılımı, 10.4.3 problar ve birleşik profil',
+      disabled: !!downloading,
+      onClick: () => triggerDownload('/api/export/excel', 'hidrostatik_test_bolumleri.xlsx', 'xlsx'),
+    },
+    {
+      key: 'dxf',
+      primary: false,
+      icon: Layers,
+      title: 'Katmanlı AutoCAD Profil Çizimi',
+      ext: '.DXF',
+      desc: '10× düşey abartılı boru/zemin profili, test başlıkları, geçişler ve sıcaklık probları',
+      disabled: !!downloading,
+      onClick: () => triggerDownload('/api/export/dxf', 'hidrostatik_test_bolumleri.dxf', 'dxf'),
+    },
+    {
+      key: 'kmz',
+      primary: false,
+      icon: Globe,
+      title: 'Google Earth Güzergâh ve Test Planı',
+      ext: '.KMZ',
+      desc: '6 katmanlı KML/KMZ: test bölümleri, başlıklar, problar, geçişler, su kaynakları ve SOME kurpları',
+      disabled: kmzDisabled,
+      tooltip: kmzPreview && !kmzPreview.has_utm_coords ? kmzPreview.warning : undefined,
+      onClick: () =>
+        triggerDownload('/api/export/kmz', 'hidrostatik_test_guzergah.kmz', 'kmz', {
+          crs_config: crsConfig,
+        }),
+    },
+    {
+      key: 'geojson',
+      primary: false,
+      icon: Globe,
+      title: 'CBS GeoJSON Güzergâh Katmanları',
+      ext: '.GEOJSON',
+      desc: 'QGIS ve ArcGIS için WGS84 projeksiyonlu RFC 7946 güzergâh ve ekipman verisi',
+      disabled: kmzDisabled,
+      tooltip: kmzPreview && !kmzPreview.has_utm_coords ? kmzPreview.warning : undefined,
+      onClick: () =>
+        triggerDownload('/api/export/geojson', 'hidrostatik_test_guzergah.geojson', 'geojson', {
+          crs_config: crsConfig,
+        }),
+    },
+    {
+      key: 'json',
+      primary: false,
+      icon: FileJson,
+      title: 'HYDRO Test Oturum Paketi',
+      ext: '.JSON',
+      desc: 'Saha test takip yazılımına doğrudan aktarılabilir TestSession veri paketi',
+      disabled: !!downloading,
+      onClick: () => triggerDownload('/api/export/hydro-json', 'hydro_test_sessions.json', 'json'),
+    },
+  ];
+
   return (
-    <div className="stack">
+    <div className="layout-export">
+      {/* Left Column: Direct Engineering Export List */}
       <div className="card">
-        <h3>Kurumsal Rapor Antet Bilgileri</h3>
-        <p className="muted">
-          Detaylı bölüm hesaplama ve 2D profil PDF raporunun kapak ve sayfa antetlerinde yer alacak bilgileri düzenleyin.
-        </p>
-        <div className="form-grid">
-          <label>
-            <span>Yüklenici Firma</span>
-            <input
-              type="text"
-              value={reportMeta.contractor_name}
-              onChange={(e) => setReportMeta({ ...reportMeta, contractor_name: e.target.value })}
-            />
-          </label>
-          <label>
-            <span>İdare / İşveren</span>
-            <input
-              type="text"
-              value={reportMeta.client_name}
-              onChange={(e) => setReportMeta({ ...reportMeta, client_name: e.target.value })}
-            />
-          </label>
-          <label>
-            <span>Doküman Başlığı</span>
-            <input
-              type="text"
-              value={reportMeta.document_title}
-              onChange={(e) => setReportMeta({ ...reportMeta, document_title: e.target.value })}
-            />
-          </label>
-          <label>
-            <span>Revizyon / Tarih</span>
-            <div style={{ display: 'flex', gap: 8 }}>
+        <div className="card-header">
+          <div>
+            <h2>Rapor ve mühendislik çıktıları</h2>
+            <p className="muted" style={{ marginBottom: 0 }}>
+              Hesaplanan <span className="num">{plan.section_count}</span> test bölümü için çıktı dosyasını seçip indirin.
+            </p>
+          </div>
+        </div>
+
+        {error && (
+          <div className="alert-card danger" style={{ marginBottom: 10 }}>
+            <span>{error}</span>
+          </div>
+        )}
+
+        <div className="export-list">
+          {exportItems.map((it) => {
+            const Icon = it.icon;
+            const isBusy = downloading === it.key;
+            return (
+              <div
+                key={it.key}
+                className={`export-row ${it.primary ? 'primary-row' : ''}`}
+                title={it.tooltip}
+              >
+                <div className="export-row-info">
+                  <Icon size={19} className="export-row-icon" />
+                  <div>
+                    <div className="export-row-title">
+                      <span>{it.title}</span>
+                      <span className="export-ext">{it.ext}</span>
+                    </div>
+                    <div className="export-row-desc">{it.desc}</div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${it.primary ? 'btn-primary' : 'btn-outline'}`}
+                  style={{ flexShrink: 0 }}
+                  disabled={it.disabled}
+                  onClick={it.onClick}
+                >
+                  <Download size={13} />
+                  <span>{isBusy ? 'Hazırlanıyor...' : 'İndir'}</span>
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Right Column: Contextual Report Title Block & Turkey 81-Province CRS Settings */}
+      <div className="stack">
+        <div className="card">
+          <h2>Kurumsal rapor antet bilgileri</h2>
+          <p className="muted">PDF kapak ve sayfa antetlerinde yer alacak kurum ve revizyon bilgileri.</p>
+          <div className="form-grid">
+            <label>
+              <span>İdare / İşveren</span>
               <input
                 type="text"
+                value={reportMeta.client_name}
+                onChange={(e) => setReportMeta({ ...reportMeta, client_name: e.target.value })}
+              />
+            </label>
+            <label>
+              <span>Yüklenici Firma</span>
+              <input
+                type="text"
+                value={reportMeta.contractor_name}
+                onChange={(e) => setReportMeta({ ...reportMeta, contractor_name: e.target.value })}
+              />
+            </label>
+            <label style={{ gridColumn: '1 / -1' }}>
+              <span>Doküman Başlığı</span>
+              <input
+                type="text"
+                value={reportMeta.document_title}
+                onChange={(e) => setReportMeta({ ...reportMeta, document_title: e.target.value })}
+              />
+            </label>
+            <label>
+              <span>Revizyon</span>
+              <input
+                type="text"
+                className="num"
                 value={reportMeta.revision}
                 onChange={(e) => setReportMeta({ ...reportMeta, revision: e.target.value })}
               />
+            </label>
+            <label>
+              <span>Rapor Tarihi</span>
               <input
                 type="text"
+                className="num"
                 value={reportMeta.report_date}
                 onChange={(e) => setReportMeta({ ...reportMeta, report_date: e.target.value })}
               />
-            </div>
-          </label>
+            </label>
+          </div>
         </div>
-      </div>
 
-      <div className="card">
-        <h3 className="title-with-icon">
-          <MapPin size={18} />
-          <span>Google Earth (.kmz) Koordinat Sistemi (Türkiye 81 İl / Tüm İlçeler)</span>
-        </h3>
-        <p className="muted">
-          Paftadaki Y/X metrik koordinatlarını Google Earth enlem/boylamına çevirmek için proje il/ilçesini ve projeksiyonu seçin (Varsayılan: Türkiye ITRF96 / TUREF 3°).
-        </p>
+        <div className="card">
+          <h2 className="title-with-icon">
+            <MapPin size={16} />
+            <span>KMZ ve GeoJSON koordinat projeksiyonu (81 İl)</span>
+          </h2>
+          <p className="muted">
+            Paftadaki metrik Y/X koordinatlarını WGS84 enlem/boylamına çevirmek için bölge ve datum seçin.
+          </p>
 
-        <div className="form-grid" style={{ marginBottom: 10 }}>
-          <label>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-              <Search size={13} /> Hızlı İl / İlçe Ara (81 İl, 973 İlçe)
-            </span>
-            <input
-              type="text"
-              placeholder="İl veya ilçe ara (örn: Didim, Hizan, Polatlı)..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-            />
-          </label>
+          <div className="form-grid" style={{ marginBottom: 8 }}>
+            <label style={{ gridColumn: '1 / -1' }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <Search size={12} /> İl veya ilçe ara (973 ilçe)
+              </span>
+              <input
+                type="text"
+                placeholder="Örn: Zonguldak, Didim, Hizan, Kağızman..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+            </label>
 
-          <label>
-            <span>İl (Türkiye 81 İl)</span>
-            <select
-              value={selectedPlate}
-              onChange={(e) => {
-                const prov = provinces.find((p) => p.plate === e.target.value);
-                applyLocationSelection(prov, '');
-              }}
-            >
-              {provinces.length === 0 && <option value="06">06 Ankara</option>}
-              {provinces.map((p) => (
-                <option key={p.plate} value={p.plate}>
-                  {p.plate} — {p.name} (DOM {p.dom_3deg}° / Zone {p.utm_6deg}N)
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <label>
-            <span>İlçe ({selectedProvince?.districts?.length || 0} İlçe)</span>
-            <select
-              value={selectedDistrict}
-              onChange={(e) => applyLocationSelection(selectedProvince, e.target.value)}
-            >
-              <option value="">— İl Geneli Varsayılan —</option>
-              {(selectedProvince?.districts || []).map((d) => (
-                <option key={d} value={d}>
-                  {d}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <label>
-            <span>Projeksiyon / Datum</span>
-            <select
-              value={crsConfig.crs_type}
-              onChange={(e) => setCrsConfig({ ...crsConfig, crs_type: e.target.value })}
-            >
-              {(locationsData?.crs_options || [
-                { id: 'ITRF96_TM3', label: 'ITRF96 / TUREF 3° (Varsayılan)' },
-                { id: 'ED50_TM3', label: 'ED50 3° (Gauss-Krüger)' },
-                { id: 'WGS84_UTM6', label: 'WGS84 / ITRF96 UTM 6°' },
-                { id: 'ED50_UTM6', label: 'ED50 UTM 6°' },
-              ]).map((opt) => (
-                <option key={opt.id} value={opt.id}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <label>
-            <span>{isUtm6 ? '6° UTM Dilim Numarası (Zone)' : '3° Dilim Orta Meridyeni (DOM)'}</span>
-            {isUtm6 ? (
-              <select
-                value={crsConfig.utm_zone}
-                onChange={(e) => setCrsConfig({ ...crsConfig, utm_zone: Number(e.target.value) })}
-              >
-                {(locationsData?.utm_zones || [35, 36, 37, 38]).map((z) => (
-                  <option key={z} value={z}>
-                    Zone {z}N ({(z - 30) * 6 - 3}° D)
-                  </option>
+            {searchResults.length > 0 && (
+              <div className="section-filter-bar" style={{ gridColumn: '1 / -1', marginBottom: 2 }}>
+                {searchResults.map((hit) => (
+                  <button
+                    key={hit.key}
+                    type="button"
+                    className="filter-pill"
+                    onClick={() => {
+                      applyLocationSelection(hit.prov, hit.district);
+                      setSearchQuery('');
+                    }}
+                  >
+                    {hit.label} · DOM {hit.dom}°
+                  </button>
                 ))}
-              </select>
-            ) : (
-              <select
-                value={crsConfig.central_meridian}
-                onChange={(e) =>
-                  setCrsConfig({ ...crsConfig, central_meridian: Number(e.target.value) })
-                }
-              >
-                {(locationsData?.dom_zones || [27, 30, 33, 36, 39, 42, 45]).map((dom) => (
-                  <option key={dom} value={dom}>
-                    DOM {dom}°
-                  </option>
-                ))}
-              </select>
+              </div>
             )}
-          </label>
-        </div>
 
-        <div className="toggle-list" style={{ marginBottom: 10 }}>
-          <label className="toggle-item">
-            <input
-              type="checkbox"
-              checked={Boolean(crsConfig.swap_xy)}
-              onChange={(e) => setCrsConfig({ ...crsConfig, swap_xy: e.target.checked })}
-            />
-            <span>Easting/Northing (Y/X) eksenlerini yer değiştir</span>
-          </label>
-          <label className="toggle-item">
-            <input
-              type="checkbox"
-              checked={Boolean(crsConfig.extrude_3d)}
-              onChange={(e) => setCrsConfig({ ...crsConfig, extrude_3d: e.target.checked })}
-            />
-            <span>Google Earth&apos;te 3D yükseklik perdesi (absolute extrude) oluştur</span>
-          </label>
-        </div>
-
-        {searchResults.length > 0 && (
-          <div className="section-filter-bar" style={{ marginBottom: 10 }}>
-            <span className="muted" style={{ fontSize: '0.78rem', fontWeight: 700, alignSelf: 'center' }}>
-              Eşleşenler:
-            </span>
-            {searchResults.map((hit) => (
-              <button
-                key={hit.key}
-                type="button"
-                className="filter-pill"
-                onClick={() => {
-                  applyLocationSelection(hit.prov, hit.district);
-                  setSearchQuery('');
+            <label>
+              <span>İl</span>
+              <select
+                value={selectedPlate}
+                onChange={(e) => {
+                  const prov = provinces.find((p) => p.plate === e.target.value);
+                  applyLocationSelection(prov, '');
                 }}
               >
-                {hit.label} • DOM {hit.dom}° / Zone {hit.utm}N
-              </button>
-            ))}
+                {provinces.length === 0 && <option value="06">06 Ankara</option>}
+                {provinces.map((p) => (
+                  <option key={p.plate} value={p.plate}>
+                    {p.plate} - {p.name} (DOM {p.dom_3deg}°)
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label>
+              <span>İlçe ({selectedProvince?.districts?.length || 0})</span>
+              <select
+                value={selectedDistrict}
+                onChange={(e) => applyLocationSelection(selectedProvince, e.target.value)}
+              >
+                <option value="">İl geneli varsayılan</option>
+                {(selectedProvince?.districts || []).map((d) => (
+                  <option key={d} value={d}>
+                    {d}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label>
+              <span>Projeksiyon / Datum</span>
+              <select
+                value={crsConfig.crs_type}
+                onChange={(e) => setCrsConfig({ ...crsConfig, crs_type: e.target.value })}
+              >
+                {(locationsData?.crs_options || [
+                  { id: 'ITRF96_TM3', label: 'ITRF96 / TUREF 3°' },
+                  { id: 'ED50_TM3', label: 'ED50 3° (Gauss-Krüger)' },
+                  { id: 'WGS84_UTM6', label: 'WGS84 / ITRF96 UTM 6°' },
+                  { id: 'ED50_UTM6', label: 'ED50 UTM 6°' },
+                ]).map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label>
+              <span>{isUtm6 ? '6° UTM Dilimi' : '3° Orta Meridyen (DOM)'}</span>
+              {isUtm6 ? (
+                <select
+                  value={crsConfig.utm_zone}
+                  onChange={(e) => setCrsConfig({ ...crsConfig, utm_zone: Number(e.target.value) })}
+                >
+                  {(locationsData?.utm_zones || [35, 36, 37, 38]).map((z) => (
+                    <option key={z} value={z}>
+                      Zone {z}N ({(z - 30) * 6 - 3}° D)
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <select
+                  value={crsConfig.central_meridian}
+                  onChange={(e) =>
+                    setCrsConfig({ ...crsConfig, central_meridian: Number(e.target.value) })
+                  }
+                >
+                  {(locationsData?.dom_zones || [27, 30, 33, 36, 39, 42, 45]).map((dom) => (
+                    <option key={dom} value={dom}>
+                      DOM {dom}°
+                    </option>
+                  ))}
+                </select>
+              )}
+            </label>
           </div>
-        )}
 
-        {kmzPreview && (
-          <div className={kmzPreview.warning || !kmzPreview.has_utm_coords ? 'alert-card warning' : 'focus-banner'}>
-            {kmzPreview.has_utm_coords ? (
-              <>
-                <strong>Canlı Konum Önizleme:</strong>
-                <span>Başlangıç: {kmzPreview.start_lat?.toFixed(5)}°K, {kmzPreview.start_lon?.toFixed(5)}°D</span>
-                <span>Bitiş: {kmzPreview.end_lat?.toFixed(5)}°K, {kmzPreview.end_lon?.toFixed(5)}°D</span>
-                {kmzPreview.suggested_location && (
-                  <span>
-                    Otomatik Bölge Tahmini:{' '}
-                    {kmzPreview.suggested_location.district
-                      ? `${kmzPreview.suggested_location.district} / ${kmzPreview.suggested_location.province}`
-                      : kmzPreview.suggested_location.province}
-                  </span>
-                )}
-                {kmzPreview.warning && <span style={{ color: '#92400e', fontWeight: 600 }}>⚠ {kmzPreview.warning}</span>}
-              </>
-            ) : (
-              <span>{kmzPreview.warning}</span>
-            )}
+          <div className="toggle-list" style={{ marginBottom: 8 }}>
+            <label className="toggle-item">
+              <input
+                type="checkbox"
+                checked={Boolean(crsConfig.swap_xy)}
+                onChange={(e) => setCrsConfig({ ...crsConfig, swap_xy: e.target.checked })}
+              />
+              <span>Easting/Northing (Y/X) eksenlerini yer değiştir</span>
+            </label>
+            <label className="toggle-item">
+              <input
+                type="checkbox"
+                checked={Boolean(crsConfig.extrude_3d)}
+                onChange={(e) => setCrsConfig({ ...crsConfig, extrude_3d: e.target.checked })}
+              />
+              <span>Google Earth 3D yükseklik perdesi oluştur</span>
+            </label>
           </div>
-        )}
-      </div>
 
-      <div className="card">
-        <h3>Rapor ve CAD / HYDRO Dışa Aktarım</h3>
-        <p className="muted">
-          Oluşturulan {plan.section_count} test bölümü için şartname uyumlu mühendislik çıktılarını tek tıkla indirebilirsiniz.
-        </p>
-        {error && <div className="alert-card danger">{error}</div>}
-        <div className="export-grid">
-          <button
-            type="button"
-            className="export-card featured"
-            disabled={!!downloading}
-            onClick={() =>
-              triggerDownload(
-                '/api/export/detailed-report',
-                'hidrostatik_test_detayli_hesap_raporu.pdf',
-                'detailed_pdf',
-                { report_meta: reportMeta }
-              )
-            }
-          >
-            <BookOpenCheck size={28} />
-            <strong>Detaylı Bölüm Hesap &amp; 2D Profil Raporu (.pdf)</strong>
-            <span>
-              Kurumsal kapak, SMYS tablosu, her bölüm için formüllü SMYS/Hoop hesap sayfası ve hemen arkasında 2D profil + basınç zarfı çizimi
-            </span>
-          </button>
-
-          <button
-            type="button"
-            className="export-card"
-            disabled={!!downloading}
-            onClick={() => triggerDownload('/api/export/excel', 'hidrostatik_test_bolumleri.xlsx', 'xlsx')}
-          >
-            <FileSpreadsheet size={28} />
-            <strong>Excel Özet Tablosu (.xlsx)</strong>
-            <span>Madde 5.1–5.4 verileri, WT dağılımı ve 10.4.3 sıcaklık probları</span>
-          </button>
-
-          <button
-            type="button"
-            className="export-card"
-            disabled={!!downloading}
-            onClick={() => triggerDownload('/api/export/pdf', 'hidrostatik_test_profil_paftasi.pdf', 'pdf')}
-          >
-            <FileText size={28} />
-            <strong>Özet Test Profili Paftası (.pdf)</strong>
-            <span>Tüm hattı gösteren yatay A3 tek sayfa özet pafta</span>
-          </button>
-
-          <button
-            type="button"
-            className="export-card"
-            disabled={!!downloading}
-            onClick={() => triggerDownload('/api/export/dxf', 'hidrostatik_test_bolumleri.dxf', 'dxf')}
-          >
-            <Layers size={28} />
-            <strong>CAD Çizimi (.dxf)</strong>
-            <span>Katmanlı profil, test sınırları, özel geçişler ve sıcaklık probları</span>
-          </button>
-
-          <button
-            type="button"
-            className="export-card"
-            disabled={!!downloading || (kmzPreview !== null && !kmzPreview.has_utm_coords)}
-            title={
-              kmzPreview && !kmzPreview.has_utm_coords
-                ? kmzPreview.warning
-                : 'Google Earth uydu görüntüsü üzerine kurplu hat ve test bölümlerini indir'
-            }
-            onClick={() =>
-              triggerDownload('/api/export/kmz', 'hidrostatik_test_guzergah.kmz', 'kmz', {
-                crs_config: crsConfig,
-              })
-            }
-          >
-            <Globe size={28} />
-            <strong>Google Earth Güzergâh &amp; Test Planı (.kmz)</strong>
-            <span>
-              6 katmanlı KML/KMZ: Test bölümleri, ayırma noktaları, problar, geçişler, su kaynakları ve SOME kurpları
-            </span>
-          </button>
-
-          <button
-            type="button"
-            className="export-card"
-            disabled={!!downloading || (kmzPreview !== null && !kmzPreview.has_utm_coords)}
-            onClick={() =>
-              triggerDownload('/api/export/geojson', 'hidrostatik_test_guzergah.geojson', 'geojson', {
-                crs_config: crsConfig,
-              })
-            }
-          >
-            <Globe size={28} />
-            <strong>GIS GeoJSON Çıktısı (.geojson)</strong>
-            <span>QGIS, ArcGIS ve web haritaları için WGS84 katmanlı RFC 7946 GeoJSON</span>
-          </button>
-
-          <button
-            type="button"
-            className="export-card"
-            disabled={!!downloading}
-            onClick={() => triggerDownload('/api/export/hydro-json', 'hydro_test_sessions.json', 'json')}
-          >
-            <FileJson size={28} />
-            <strong>HYDRO Oturum JSON (.json)</strong>
-            <span>Mevcut HYDRO uygulamasına doğrudan aktarılabilir TestSession paketi</span>
-          </button>
+          {kmzPreview && (
+            <div className={kmzPreview.warning || !kmzPreview.has_utm_coords ? 'alert-card warning' : 'focus-banner'}>
+              {kmzPreview.has_utm_coords ? (
+                <div className="num" style={{ fontSize: '0.77rem', display: 'flex', flexDirection: 'column', gap: 3 }}>
+                  <div>
+                    <strong>Başlangıç:</strong> {kmzPreview.start_lat?.toFixed(5)}°K, {kmzPreview.start_lon?.toFixed(5)}°D ·{' '}
+                    <strong>Bitiş:</strong> {kmzPreview.end_lat?.toFixed(5)}°K, {kmzPreview.end_lon?.toFixed(5)}°D
+                  </div>
+                  {kmzPreview.suggested_location && (
+                    <div style={{ fontFamily: 'var(--font-sans)' }}>
+                      Tespit edilen bölge:{' '}
+                      <strong>
+                        {kmzPreview.suggested_location.district
+                          ? `${kmzPreview.suggested_location.district} / ${kmzPreview.suggested_location.province}`
+                          : kmzPreview.suggested_location.province}
+                      </strong>
+                    </div>
+                  )}
+                  {kmzPreview.warning && (
+                    <div style={{ fontFamily: 'var(--font-sans)', color: 'var(--warn)', fontWeight: 600 }}>
+                      {kmzPreview.warning}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <span>{kmzPreview.warning}</span>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </div>

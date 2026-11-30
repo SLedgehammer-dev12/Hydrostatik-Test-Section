@@ -16,7 +16,7 @@ function formatBytes(bytes) {
   return `${mb.toFixed(1)} MB`;
 }
 
-export default function UpdateModal({ open, onClose, currentVersion = '1.0.0' }) {
+export default function UpdateModal({ open, onClose, currentVersion = '1.2.0' }) {
   const [checking, setChecking] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [info, setInfo] = useState(null);
@@ -178,11 +178,13 @@ export default function UpdateModal({ open, onClose, currentVersion = '1.0.0' })
           )}
 
           {downloaded && (
-            <div className="alert-card ok" style={{ margin: 0 }}>
+            <div className={`alert-card ${downloaded.verified ? 'ok' : 'warning'}`} style={{ margin: 0 }}>
               <ShieldCheck size={18} />
               <div>
                 <strong>
-                  İndirme ve SHA256 doğrulama tamamlandı: {downloaded.file_name}
+                  {downloaded.verified
+                    ? `İndirme ve SHA256 doğrulama tamamlandı: ${downloaded.file_name}`
+                    : `İndirme tamamlandı ancak SHA256 doğrulanamadı: ${downloaded.file_name}`}
                 </strong>
                 <div style={{ fontSize: '0.8rem', marginTop: 2, wordBreak: 'break-all' }}>
                   Konum: {downloaded.file_path}

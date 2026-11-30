@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Lock, Unlock, Plus, Trash2, Sparkles } from 'lucide-react';
+import { Lock, Unlock, Plus, Trash2, RefreshCw } from 'lucide-react';
 import { formatKp, fmtNum, parseKpInput, SECTION_COLORS } from '../utils/formatters.js';
 
 export default function InteractiveProfileChart({
@@ -20,6 +20,7 @@ export default function InteractiveProfileChart({
 }) {
   const svgRef = useRef(null);
   const [draggingIdx, setDraggingIdx] = useState(null);
+  const [selectedSplitIdx, setSelectedSplitIdx] = useState(1);
   const [addMode, setAddMode] = useState(false);
   const [kpInput, setKpInput] = useState('');
   const [rangeStart, setRangeStart] = useState('');
@@ -27,13 +28,13 @@ export default function InteractiveProfileChart({
   const [manualError, setManualError] = useState('');
 
   const width = 1040;
-  const topH = 270;
-  const gapH = 38;
-  const botH = 170;
-  const totalH = topH + gapH + botH + 40;
+  const topH = 260;
+  const gapH = 36;
+  const botH = 165;
+  const totalH = topH + gapH + botH + 38;
   const padL = 70;
   const padR = 30;
-  const padT = 28;
+  const padT = 26;
   const plotW = width - padL - padR;
 
   const points = useMemo(
@@ -47,7 +48,7 @@ export default function InteractiveProfileChart({
     }
     const minKp = points[0].kp_m;
     const maxKp = Math.max(points[points.length - 1].kp_m, minKp + 10);
-    const elevs = points.map((p) => (p.pipe_elev_m ?? p.ground_elev_m));
+    const elevs = points.map((p) => p.pipe_elev_m ?? p.ground_elev_m);
     let minEl = Math.min(...elevs);
     let maxEl = Math.max(...elevs);
     const spanEl = Math.max(maxEl - minEl, 15);
@@ -69,6 +70,30 @@ export default function InteractiveProfileChart({
   const syElev = (el) => padT + (1 - (el - bounds.minEl) / (bounds.maxEl - bounds.minEl)) * (topH - padT);
   const botY0 = topH + gapH;
   const syPress = (p) => botY0 + (1 - (p - bounds.minP) / (bounds.maxP - bounds.minP)) * botH;
+
+  const splitKps = plan?.split_kps || [];
+  const innerSplits = splitKps.slice(1, -1);
+  const activeInnerIdx =
+    innerSplits.length > 0
+      ? Math.min(Math.max(1, selectedSplitIdx), splitKps.length - 2)
+      : null;
+
+  const nudgeActiveSplit = (deltaM) => {
+    if (activeInnerIdx === null || busy) return;
+    const curKp = splitKps[activeInnerIdx];
+    if (typeof curKp !== 'number') return;
+    onDragSplit(activeInnerIdx, Math.round(curKp + deltaM), true);
+  };
+
+  const handleBoundaryKeyDown = (e, splitIndex) => {
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      const stepM = e.shiftKey ? 100 : 10;
+      const dir = e.key === 'ArrowLeft' ? -1 : 1;
+      setSelectedSplitIdx(splitIndex);
+      onDragSplit(splitIndex, Math.round(splitKps[splitIndex] + dir * stepM), true);
+    }
+  };
 
   const clientXToKp = (clientX) => {
     const svg = svgRef.current;
@@ -163,36 +188,33 @@ export default function InteractiveProfileChart({
       .join(' ');
   }, [points, bounds]);
 
-  const splitKps = plan?.split_kps || [];
-  const innerSplits = splitKps.slice(1, -1);
-
   return (
     <div className="card">
       <div className="card-header">
         <div>
-          <h3>Etkileşimli KP–Kot Profili ve Basınç Zarfı</h3>
-          <p className="muted">
-            Bölüm sınır çizgilerini sağa/sola sürükleyebilir, kilitleyebilir veya yeni sınır ekleyip kalan bölümleri yeniden optimize edebilirsiniz.
+          <h2>KP–kot kesiti ve basınç zarfı</h2>
+          <p className="muted" style={{ marginBottom: 0 }}>
+            Sınırları sürükleyin veya seçili sınırı klavye ok tuşlarıyla (±10 m, Shift+Ok: ±100 m) hassas kaydırın.
           </p>
         </div>
         <div className="toolbar">
           <button
             type="button"
-            className={`btn ${addMode ? 'btn-accent' : 'btn-outline'}`}
+            className={`btn btn-sm ${addMode ? 'btn-accent' : 'btn-outline'}`}
             onClick={() => setAddMode((v) => !v)}
             disabled={busy}
           >
-            <Plus size={16} />
-            {addMode ? 'Grafik Üzerine Tıklayın...' : 'Yeni Sınır Ekle'}
+            <Plus size={14} />
+            {addMode ? 'Kesit Üzerine Tıklayın...' : 'Grafikten Sınır Ekle'}
           </button>
           <button
             type="button"
-            className="btn btn-primary"
+            className="btn btn-primary btn-sm"
             onClick={onReoptimizeRemaining}
             disabled={busy}
           >
-            <Sparkles size={16} />
-            {busy ? 'Hesaplanıyor...' : 'Kalan Bölümleri Yeniden Optimize Et'}
+            <RefreshCw size={13} />
+            {busy ? 'Hesaplanıyor...' : 'Serbest Sınırları Yeniden Hesapla'}
           </button>
         </div>
       </div>
@@ -202,14 +224,14 @@ export default function InteractiveProfileChart({
         <form className="manual-split-group" onSubmit={handleManualSplitSubmit}>
           <input
             type="text"
-            placeholder="KP Sınırı (ör. 12+450 veya 12450)"
+            placeholder="KP sınırı (ör. 12+450)"
             value={kpInput}
             onChange={(e) => setKpInput(e.target.value)}
             aria-label="KP Sınırı"
           />
-          <button type="submit" className="btn btn-outline" disabled={busy}>
-            <Plus size={15} />
-            KP Sınırı Ekle
+          <button type="submit" className="btn btn-outline btn-sm" disabled={busy}>
+            <Plus size={14} />
+            Sınır Ekle
           </button>
         </form>
         <form className="manual-split-group" onSubmit={handleManualRangeSubmit}>
@@ -227,38 +249,78 @@ export default function InteractiveProfileChart({
             onChange={(e) => setRangeEnd(e.target.value)}
             aria-label="Manuel Bölüm Bitiş KP"
           />
-          <button type="submit" className="btn btn-outline" disabled={busy}>
-            <Plus size={15} />
-            Manuel Bölüm Ekle
+          <button type="submit" className="btn btn-outline btn-sm" disabled={busy}>
+            <Plus size={14} />
+            Aralık Ekle
           </button>
         </form>
+
+        {activeInnerIdx !== null && (
+          <div className="preset-row" style={{ marginLeft: 'auto' }}>
+            <span style={{ fontSize: '0.76rem', color: 'var(--muted)' }}>
+              Seçili (<span className="num">{formatKp(splitKps[activeInnerIdx])}</span>):
+            </span>
+            <button type="button" className="preset-chip" disabled={busy} onClick={() => nudgeActiveSplit(-100)}>
+              -100m
+            </button>
+            <button type="button" className="preset-chip" disabled={busy} onClick={() => nudgeActiveSplit(-10)}>
+              -10m
+            </button>
+            <button type="button" className="preset-chip" disabled={busy} onClick={() => nudgeActiveSplit(10)}>
+              +10m
+            </button>
+            <button type="button" className="preset-chip" disabled={busy} onClick={() => nudgeActiveSplit(100)}>
+              +100m
+            </button>
+          </div>
+        )}
       </div>
       {manualError && <p className="manual-error">{manualError}</p>}
 
       {/* Lock/Delete chip bar for inner boundaries */}
       {innerSplits.length > 0 && (
         <div className="split-chips">
-          <span className="muted" style={{ fontSize: '0.82rem', fontWeight: 600 }}>Bölüm Sınırları:</span>
+          <span style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--muted)' }}>Bölüm sınırları:</span>
           {innerSplits.map((kp, i) => {
+            const realIdx = i + 1;
             const isLocked = lockedSplits.some((lk) => Math.abs(lk - kp) < 2);
+            const isSelected = activeInnerIdx === realIdx;
             return (
-              <div key={`${kp}-${i}`} className={`split-chip ${isLocked ? 'locked' : ''}`}>
+              <div
+                key={`${kp}-${i}`}
+                tabIndex={0}
+                role="button"
+                aria-label={`KP ${formatKp(kp)} sınırı`}
+                className={`split-chip ${isLocked ? 'locked' : ''} ${isSelected ? 'selected' : ''}`}
+                onClick={() => setSelectedSplitIdx(realIdx)}
+                onKeyDown={(e) => handleBoundaryKeyDown(e, realIdx)}
+              >
                 <span>KP {formatKp(kp)}</span>
                 <button
                   type="button"
                   title={isLocked ? 'Kilidi Aç' : 'Sınırı Kilitle'}
-                  onClick={() => onToggleLock(kp)}
+                  aria-label={isLocked ? 'Kilidi Aç' : 'Sınırı Kilitle'}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleLock(kp);
+                  }}
                   className="icon-btn"
+                  style={{ width: 20, height: 20 }}
                 >
-                  {isLocked ? <Lock size={13} /> : <Unlock size={13} />}
+                  {isLocked ? <Lock size={12} /> : <Unlock size={12} />}
                 </button>
                 <button
                   type="button"
                   title="Sınırı Sil"
-                  onClick={() => onRemoveSplit(kp)}
+                  aria-label="Sınırı Sil"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onRemoveSplit(kp);
+                  }}
                   className="icon-btn danger"
+                  style={{ width: 20, height: 20 }}
                 >
-                  <Trash2 size={13} />
+                  <Trash2 size={12} />
                 </button>
               </div>
             );
@@ -282,7 +344,7 @@ export default function InteractiveProfileChart({
             const y = syElev(el);
             return (
               <g key={`el-${frac}`}>
-                <line x1={padL} y1={y} x2={width - padR} y2={y} stroke="#e2e8f0" strokeWidth="1" />
+                <line x1={padL} y1={y} x2={width - padR} y2={y} stroke="#e5e7eb" strokeWidth="1" />
                 <text x={padL - 8} y={y + 4} textAnchor="end" className="svg-axis-label">
                   {el.toFixed(0)} m
                 </text>
@@ -301,8 +363,8 @@ export default function InteractiveProfileChart({
                 y={padT}
                 width={Math.max(3, x2 - x1)}
                 height={topH - padT}
-                fill="#ef4444"
-                fillOpacity="0.12"
+                fill="#b91c1c"
+                fillOpacity="0.10"
               />
             );
           })}
@@ -328,16 +390,16 @@ export default function InteractiveProfileChart({
                   y={padT}
                   width={Math.max(2, x2 - x1)}
                   height={topH - padT}
-                  fill={color}
-                  fillOpacity={sec.feasible ? (isSel ? 0.22 : 0.08) : (isSel ? 0.28 : 0.16)}
-                  stroke={isSel ? color : 'none'}
+                  fill={sec.feasible ? color : '#b91c1c'}
+                  fillOpacity={sec.feasible ? (isSel ? 0.18 : 0.07) : (isSel ? 0.24 : 0.13)}
+                  stroke={isSel ? '#0f3d68' : 'none'}
                   strokeWidth={isSel ? 1.5 : 0}
                 />
                 <text
                   x={(x1 + x2) / 2}
                   y={padT + 14}
                   textAnchor="middle"
-                  fill={sec.feasible ? color : '#b91c1c'}
+                  fill={sec.feasible ? '#0f3d68' : '#b91c1c'}
                   className="svg-sec-label"
                 >
                   {sec.label} ({fmtNum(sec.length_m / 1000, 2)} km)
@@ -347,15 +409,15 @@ export default function InteractiveProfileChart({
           })}
 
           {/* Ground & Pipe lines */}
-          <path d={groundPath} fill="none" stroke="#94a3b8" strokeWidth="1.5" strokeDasharray="4 3" />
-          <path d={pipePath} fill="none" stroke="#0f172a" strokeWidth="2.2" />
+          <path d={groundPath} fill="none" stroke="#94a3b8" strokeWidth="1.4" strokeDasharray="4 3" />
+          <path d={pipePath} fill="none" stroke="#111827" strokeWidth="2.1" />
 
           {/* Water sources */}
           {(profile?.water_sources || []).map((ws, idx) => {
             const x = sx(ws.kp_m);
             return (
               <g key={`ws-${idx}`}>
-                <circle cx={x} cy={topH - 10} r="5" fill="#0284c7" stroke="#fff" strokeWidth="1.5" />
+                <circle cx={x} cy={topH - 10} r="4.5" fill="#0284c7" stroke="#ffffff" strokeWidth="1.5" />
                 <title>{`${ws.name} (KP ${formatKp(ws.kp_m)})`}</title>
               </g>
             );
@@ -368,8 +430,8 @@ export default function InteractiveProfileChart({
             return (
               <g key={`feat-${idx}`}>
                 <polygon
-                  points={`${x},${padT + 22} ${x - 5},${padT + 31} ${x + 5},${padT + 31}`}
-                  fill={isStation ? '#7c3aed' : '#ea580c'}
+                  points={`${x},${padT + 20} ${x - 4.5},${padT + 29} ${x + 4.5},${padT + 29}`}
+                  fill={isStation ? '#0f3d68' : '#c2410c'}
                 />
                 <title>{`${f.name} (KP ${formatKp(f.kp_start_m)})`}</title>
               </g>
@@ -383,7 +445,7 @@ export default function InteractiveProfileChart({
             const y = syPress(pVal);
             return (
               <g key={`p-${frac}`}>
-                <line x1={padL} y1={y} x2={width - padR} y2={y} stroke="#e2e8f0" strokeWidth="1" />
+                <line x1={padL} y1={y} x2={width - padR} y2={y} stroke="#e5e7eb" strokeWidth="1" />
                 <text x={padL - 8} y={y + 4} textAnchor="end" className="svg-axis-label">
                   {pVal.toFixed(0)} bar
                 </text>
@@ -401,40 +463,41 @@ export default function InteractiveProfileChart({
             const color = SECTION_COLORS[idx % SECTION_COLORS.length];
             return (
               <g key={`p-env-${sec.section_no}`}>
-                {/* Pmin..Pmax operating band */}
                 <rect
                   x={x1 + 1}
                   y={Math.min(yPmax, yPmin)}
                   width={Math.max(2, x2 - x1 - 2)}
                   height={Math.max(2, Math.abs(yPmin - yPmax))}
-                  fill={sec.within_pressure_limit ? color : '#dc2626'}
-                  fillOpacity="0.22"
+                  fill={sec.within_pressure_limit ? color : '#b91c1c'}
+                  fillOpacity="0.20"
                 />
-                <line x1={x1} y1={yPmin} x2={x2} y2={yPmin} stroke={color} strokeWidth="2" />
-                <line x1={x1} y1={yPmax} x2={x2} y2={yPmax} stroke={sec.within_pressure_limit ? '#0f766e' : '#dc2626'} strokeWidth="2.2" />
-                <line x1={x1} y1={yAllow} x2={x2} y2={yAllow} stroke="#d97706" strokeWidth="1.6" strokeDasharray="5 3" />
-                <line x1={x1} y1={y100} x2={x2} y2={y100} stroke="#dc2626" strokeWidth="1.4" strokeDasharray="2 2" />
+                <line x1={x1} y1={yPmin} x2={x2} y2={yPmin} stroke="#0f3d68" strokeWidth="1.8" />
+                <line x1={x1} y1={yPmax} x2={x2} y2={yPmax} stroke={sec.within_pressure_limit ? '#0f766e' : '#b91c1c'} strokeWidth="2.1" />
+                <line x1={x1} y1={yAllow} x2={x2} y2={yAllow} stroke="#b45309" strokeWidth="1.5" strokeDasharray="5 3" />
+                <line x1={x1} y1={y100} x2={x2} y2={y100} stroke="#b91c1c" strokeWidth="1.3" strokeDasharray="2 2" />
               </g>
             );
           })}
 
-          {/* Draggable inner boundary lines */}
           {hoveredKp !== null && hoveredKp >= bounds.minKp && hoveredKp <= bounds.maxKp && (
             <line
               x1={sx(hoveredKp)}
               y1={padT}
               x2={sx(hoveredKp)}
               y2={botY0 + botH}
-              stroke="#0ea5e9"
-              strokeWidth="1.5"
+              stroke="#0284c7"
+              strokeWidth="1.4"
               strokeDasharray="4 2"
               pointerEvents="none"
             />
           )}
+
           {splitKps.map((kp, idx) => {
             const x = sx(kp);
             const isEdge = idx === 0 || idx === splitKps.length - 1;
             const isLocked = lockedSplits.some((lk) => Math.abs(lk - kp) < 2);
+            const isSelected = activeInnerIdx === idx;
+            const strokeColor = isEdge ? '#64748b' : isLocked ? '#b45309' : '#0f3d68';
             return (
               <g key={`bound-${idx}`}>
                 <line
@@ -442,30 +505,49 @@ export default function InteractiveProfileChart({
                   y1={padT}
                   x2={x}
                   y2={botY0 + botH}
-                  stroke={isEdge ? '#475569' : isLocked ? '#7c3aed' : '#2563eb'}
-                  strokeWidth={isEdge ? 1.5 : 2.5}
-                  strokeDasharray={isEdge ? '3 3' : undefined}
+                  stroke={strokeColor}
+                  strokeWidth={isEdge ? 1.4 : isSelected ? 2.6 : 2.0}
+                  strokeDasharray={isEdge ? '3 3' : isLocked ? undefined : '5 2'}
                 />
                 {!isEdge && (
                   <g
-                    style={{ cursor: 'ew-resize' }}
+                    tabIndex={0}
+                    role="slider"
+                    aria-label={`Bölüm sınırı KP ${formatKp(kp)}`}
+                    aria-valuemin={Math.round(bounds.minKp)}
+                    aria-valuemax={Math.round(bounds.maxKp)}
+                    aria-valuenow={Math.round(kp)}
+                    style={{ cursor: 'ew-resize', touchAction: 'none' }}
+                    onKeyDown={(e) => handleBoundaryKeyDown(e, idx)}
                     onPointerDown={(e) => {
                       e.stopPropagation();
+                      setSelectedSplitIdx(idx);
+                      e.currentTarget.setPointerCapture?.(e.pointerId);
                       setDraggingIdx(idx);
                     }}
                   >
-                    <rect x={x - 9} y={padT} width={18} height={topH - padT + gapH + botH} fill="transparent" />
-                    <circle
-                      cx={x}
-                      cy={topH + gapH / 2}
-                      r="9"
-                      fill={isLocked ? '#7c3aed' : '#2563eb'}
+                    <rect x={x - 11} y={padT} width={22} height={topH - padT + gapH + botH} fill="transparent" />
+                    <rect
+                      x={x - 8}
+                      y={topH + gapH / 2 - 7}
+                      width={16}
+                      height={14}
+                      rx={2}
+                      fill={strokeColor}
                       stroke="#ffffff"
-                      strokeWidth="2"
+                      strokeWidth="1.5"
                     />
+                    <line x1={x - 2.5} y1={topH + gapH / 2 - 3.5} x2={x - 2.5} y2={topH + gapH / 2 + 3.5} stroke="#ffffff" strokeWidth="1.2" />
+                    <line x1={x + 2.5} y1={topH + gapH / 2 - 3.5} x2={x + 2.5} y2={topH + gapH / 2 + 3.5} stroke="#ffffff" strokeWidth="1.2" />
                   </g>
                 )}
-                <text x={x} y={botY0 + botH + 18} textAnchor="middle" className="svg-axis-label">
+                <text
+                  x={x}
+                  y={botY0 + botH + 17}
+                  textAnchor="middle"
+                  className="svg-axis-label"
+                  style={isLocked ? { fill: '#b45309', fontWeight: 700 } : undefined}
+                >
                   {formatKp(kp)}
                 </text>
               </g>
@@ -475,13 +557,13 @@ export default function InteractiveProfileChart({
       </div>
 
       <div className="legend-row">
-        <span><i className="dot" style={{ background: '#0f172a' }} /> Boru Kotu</span>
+        <span><i className="dot" style={{ background: '#111827' }} /> Boru Kotu</span>
         <span><i className="dot" style={{ background: '#94a3b8' }} /> Zemin Kotu</span>
-        <span><i className="dot" style={{ background: '#0284c7' }} /> Su Kaynağı Adayı</span>
-        <span><i className="dot" style={{ background: '#ea580c' }} /> Dere / Yol Geçişi</span>
-        <span><i className="dot" style={{ background: '#7c3aed' }} /> Pig / Vana İstasyonu</span>
-        <span><i className="dot" style={{ background: '#d97706' }} /> İzin Verilen Üst Basınç Limiti</span>
-        <span><i className="dot" style={{ background: '#dc2626' }} /> %100 SMYS / Yasak Bölge</span>
+        <span><i className="dot" style={{ background: '#0f3d68' }} /> Otomatik Sınır / İstasyon</span>
+        <span><i className="dot" style={{ background: '#b45309' }} /> Kilitli Sınır / Üst Basınç Limiti</span>
+        <span><i className="dot" style={{ background: '#0284c7' }} /> Su Kaynağı</span>
+        <span><i className="dot" style={{ background: '#c2410c' }} /> Dere / Yol Geçişi</span>
+        <span><i className="dot" style={{ background: '#b91c1c' }} /> %100 SMYS / Yasak Bölge</span>
       </div>
     </div>
   );

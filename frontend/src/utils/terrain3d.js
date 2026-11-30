@@ -180,6 +180,14 @@ export function createEarthTextures(horizontalScale = 1.0) {
   return { earthMap, earthBump, strataMap, sandMap };
 }
 
+export function updateEarthTexturesRepeat(textures, horizontalScale = 1.0) {
+  if (!textures) return;
+  if (textures.earthMap) textures.earthMap.repeat.set(Math.max(1, Math.round(16 * horizontalScale)), 6);
+  if (textures.earthBump) textures.earthBump.repeat.set(Math.max(1, Math.round(16 * horizontalScale)), 6);
+  if (textures.strataMap) textures.strataMap.repeat.set(Math.max(1, Math.round(10 * horizontalScale)), 1);
+  if (textures.sandMap) textures.sandMap.repeat.set(Math.max(1, Math.round(24 * horizontalScale)), 2);
+}
+
 function lateralOffset(kp, z, spanKp, crossingKps = [], rowEdge = 6.2, outerWing = 24.0, isTrueScale = false) {
   const absZ = Math.abs(z);
   const safeEdge = rowEdge + 0.6;

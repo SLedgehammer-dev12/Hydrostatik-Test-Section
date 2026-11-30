@@ -27,6 +27,7 @@ test('parseKpInput handles K+MMM, decimals, negatives, and raw meters', () => {
 test('formatKp formats meters cleanly', () => {
   assert.equal(formatKp(0), '0+000');
   assert.equal(formatKp(12450), '12+450');
+  assert.equal(formatKp(1999.98), '2+000');
   assert.equal(formatKp(-500), '-0+500');
   assert.equal(formatKp(null), '-');
 });

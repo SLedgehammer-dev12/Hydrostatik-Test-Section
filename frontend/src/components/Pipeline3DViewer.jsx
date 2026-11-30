@@ -14,9 +14,19 @@ import {
   Minimize2,
   Gauge,
   X,
+  Video,
+  Square,
+  Play,
+  Pause,
+  Image as ImageIcon,
 } from 'lucide-react';
 import { fmtNum, formatKp, parseKpInput, SECTION_COLORS, smysColorForPct } from '../utils/formatters.js';
-import { buildTerrainAndTrench, computeTrenchLevels, createEarthTextures } from '../utils/terrain3d.js';
+import {
+  buildTerrainAndTrench,
+  computeTrenchLevels,
+  createEarthTextures,
+  updateEarthTexturesRepeat,
+} from '../utils/terrain3d.js';
 import { buildFeature3D, createLabelSprite } from '../utils/features3d.js';
 
 const WT_COLORS = ['#0369a1', '#0f766e', '#b45309', '#7c3aed', '#be185d'];
@@ -145,6 +155,9 @@ function computeLocalStressAt(sec, kp, pipeElev, profile, policy) {
 function disposeObjectSubtree(obj) {
   if (!obj) return;
   obj.traverse((child) => {
+    if (child.isInstancedMesh && typeof child.dispose === 'function') {
+      child.dispose();
+    }
     if (child.geometry && typeof child.geometry.dispose === 'function') {
       child.geometry.dispose();
     }
@@ -158,6 +171,7 @@ function disposeObjectSubtree(obj) {
 export default function Pipeline3DViewer({
   profile,
   plan = null,
+  policy = null,
   lockedSplits = [],
   mode = 'profile', // 'profile' | 'sections'
   selectedSectionNo = null,
@@ -168,7 +182,12 @@ export default function Pipeline3DViewer({
   const mountRef = useRef(null);
   const engineRef = useRef(null);
   const prevTrueKpRef = useRef(null);
-  const prevLogDepthRef = useRef(null);
+  const lastSceneKeyRef = useRef('');
+  const recorderRef = useRef(null);
+  const recordedChunksRef = useRef([]);
+  const recordTimerRef = useRef(null);
+  const tourRafRef = useRef(0);
+  const tourProgressRef = useRef(0);
 
   const [internalFocusNo, setInternalFocusNo] = useState('all');
   const focusSectionNo = selectedSectionNo !== null ? selectedSectionNo : internalFocusNo;
@@ -195,6 +214,11 @@ export default function Pipeline3DViewer({
   const [showFeatureLabels, setShowFeatureLabels] = useState(true);
   const [inspectedPoint, setInspectedPoint] = useState(null);
   const [webglError, setWebglError] = useState('');
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+  const [isTourPlaying, setIsTourPlaying] = useState(false);
+  const [tourSpeed, setTourSpeed] = useState(1);
+  const [captureNotice, setCaptureNotice] = useState('');
 
   const points = useMemo(
     () => [...(profile?.points || [])].sort((a, b) => a.kp_m - b.kp_m),
@@ -405,9 +429,9 @@ export default function Pipeline3DViewer({
     const dK = Math.max(1, Math.min(sceneTransform.maxKp, kp + 10) - Math.max(sceneTransform.minKp, kp - 10));
     const slopePct = ((gAhead - gBehind) / dK) * 100;
     const sec = sections.find((s) => kp >= s.start_kp_m - 0.1 && kp <= s.end_kp_m + 0.1) || null;
-    const stress = sec ? computeLocalStressAt(sec, kp, pEl, profile, plan?.policy) : null;
+    const stress = sec ? computeLocalStressAt(sec, kp, pEl, profile, policy || plan?.policy) : null;
     return { kp, gEl, pEl, coverM, slopePct, sec, stress };
-  }, [isTrueScale, trueScaleKp, viewPoints, sceneTransform, sections, profile, plan?.policy]);
+  }, [isTrueScale, trueScaleKp, viewPoints, sceneTransform, sections, profile, policy, plan?.policy]);
 
   const applyCameraPreset = useCallback(
     (preset = cameraPreset, kpOverride = null) => {
@@ -536,7 +560,17 @@ export default function Pipeline3DViewer({
       return undefined;
     }
     setWebglError('');
-    prevLogDepthRef.current = isTrueScale;
+
+    const onContextLost = (e) => {
+      e.preventDefault();
+      setWebglError('WebGL grafik bağlamı geçici olarak kesildi; geri yükleme bekleniyor...');
+    };
+    const onContextRestored = () => {
+      setWebglError('');
+      engineRef.current?.requestRender?.(4);
+    };
+    renderer.domElement.addEventListener('webglcontextlost', onContextLost, false);
+    renderer.domElement.addEventListener('webglcontextrestored', onContextRestored, false);
 
     const w = container.clientWidth || 900;
     const h = container.clientHeight || 460;
@@ -744,6 +778,17 @@ export default function Pipeline3DViewer({
       controls.removeEventListener('change', onControlChange);
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
+      renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
+      renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
+      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+        try {
+          recorderRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+      if (recordTimerRef.current) clearInterval(recordTimerRef.current);
+      if (tourRafRef.current) cancelAnimationFrame(tourRafRef.current);
       controls.dispose();
       Object.values(groups).forEach(disposeObjectSubtree);
       if (engineRef.current?.earthTextures) {
@@ -818,11 +863,13 @@ export default function Pipeline3DViewer({
     );
     const crossingKps = viewFeatures.map((f) => 0.5 * (f.kp_start_m + f.kp_end_m));
 
-    // Cache procedural earth textures across geometry rebuilds unless scale changed significantly
+    // Generate earth canvas textures once per WebGL context and update repeat scale cheaply
     const texScale = isTrueScale ? Math.max(4, sceneTransform.spanKp / 160) : horizontalScale;
-    if (!eng.earthTextures || Math.abs((eng.earthTexScale || 0) - texScale) > 0.4) {
-      if (eng.earthTextures) Object.values(eng.earthTextures).forEach((t) => t?.dispose?.());
+    if (!eng.earthTextures) {
       eng.earthTextures = createEarthTextures(texScale);
+      eng.earthTexScale = texScale;
+    } else if (Math.abs((eng.earthTexScale || 0) - texScale) > 0.05) {
+      updateEarthTexturesRepeat(eng.earthTextures, texScale);
       eng.earthTexScale = texScale;
     }
 
@@ -875,7 +922,7 @@ export default function Pipeline3DViewer({
           const frac = ring / Math.max(1, tubularSegments);
           const kp = sKp + frac * (eKp - sKp);
           const pipeEl = interpolateElevAt(viewPoints, kp, true);
-          const st = computeLocalStressAt(secObj, kp, pipeEl, profile, plan?.policy);
+          const st = computeLocalStressAt(secObj, kp, pipeEl, profile, policy || plan?.policy);
           const [r, g, b] = smysColorForPct(st?.smysPct ?? 50);
           for (let v = 0; v < vertsPerRing; v++) {
             const idx3 = (ring * vertsPerRing + v) * 3;
@@ -1108,7 +1155,22 @@ export default function Pipeline3DViewer({
     }
 
     prevTrueKpRef.current = Math.min(sceneTransform.maxKp, Math.max(sceneTransform.minKp, trueScaleKp));
-    applyCameraPreset(cameraPreset);
+    const sceneKey = [
+      mode,
+      scaleMode,
+      axisMode,
+      pipeColorMode,
+      focusSectionNo,
+      trenchMode,
+      horizontalScale,
+      verticalExag,
+      viewPoints.length,
+      sections.length,
+    ].join('|');
+    if (lastSceneKeyRef.current !== sceneKey) {
+      lastSceneKeyRef.current = sceneKey;
+      applyCameraPreset(cameraPreset);
+    }
     forceDeclutter();
     requestRender(4);
   }, [
@@ -1120,6 +1182,7 @@ export default function Pipeline3DViewer({
     activeSection,
     sections,
     plan,
+    policy,
     lockedSplits,
     mode,
     pipeColorMode,
@@ -1218,6 +1281,147 @@ export default function Pipeline3DViewer({
     setManualKpText(formatKp(clamped));
   };
 
+  const handleCapturePng = () => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    try {
+      eng.renderer.render(eng.scene, eng.camera);
+      eng.renderer.domElement.toBlob((blob) => {
+        if (!blob) return;
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        const safeName = (profile?.project_name || 'hat_3d').replace(/[^a-zA-Z0-9_-]+/g, '_');
+        a.href = url;
+        a.download = `${safeName}_3d.png`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        setCaptureNotice('3D PNG ekran görüntüsü indirildi.');
+        setTimeout(() => setCaptureNotice(''), 3000);
+      }, 'image/png');
+    } catch {
+      setCaptureNotice('PNG yakalanamadı.');
+    }
+  };
+
+  const handleToggleRecording = () => {
+    const eng = engineRef.current;
+    if (!eng) return;
+
+    if (isRecording && recorderRef.current) {
+      try {
+        recorderRef.current.stop();
+      } catch {
+        // ignore
+      }
+      setIsRecording(false);
+      if (recordTimerRef.current) {
+        clearInterval(recordTimerRef.current);
+        recordTimerRef.current = null;
+      }
+      return;
+    }
+
+    const canvas = eng.renderer.domElement;
+    if (typeof MediaRecorder === 'undefined' || typeof canvas.captureStream !== 'function') {
+      setCaptureNotice('Bu tarayıcı/WebView MediaRecorder video kaydını desteklemiyor.');
+      setTimeout(() => setCaptureNotice(''), 4000);
+      return;
+    }
+
+    const mimeCandidates = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4'];
+    const mimeType = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || '';
+    try {
+      const stream = canvas.captureStream(30);
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      recordedChunksRef.current = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) recordedChunksRef.current.push(ev.data);
+      };
+      recorder.onstop = () => {
+        const finalType = recorder.mimeType || mimeType || 'video/webm';
+        const ext = finalType.includes('mp4') ? 'mp4' : 'webm';
+        const blob = new Blob(recordedChunksRef.current, { type: finalType });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        const safeName = (profile?.project_name || 'hat_3d').replace(/[^a-zA-Z0-9_-]+/g, '_');
+        a.href = url;
+        a.download = `${safeName}_3d.${ext}`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        stream.getTracks().forEach((t) => t.stop());
+        setCaptureNotice(`3D video kaydı (.${ext}) indirildi.`);
+        setTimeout(() => setCaptureNotice(''), 3500);
+      };
+      recorder.start(250);
+      recorderRef.current = recorder;
+      setRecordSeconds(0);
+      setIsRecording(true);
+      recordTimerRef.current = setInterval(() => {
+        setRecordSeconds((s) => s + 1);
+      }, 1000);
+    } catch {
+      setCaptureNotice('Video kaydı başlatılamadı.');
+    }
+  };
+
+  useEffect(() => {
+    if (!isRecording) return undefined;
+    const id = setInterval(() => {
+      engineRef.current?.requestRender?.(1);
+    }, 33);
+    return () => clearInterval(id);
+  }, [isRecording]);
+
+  useEffect(() => {
+    const eng = engineRef.current;
+    if (!isTourPlaying || !eng || viewPoints.length < 2) return undefined;
+    const { camera: cam, controls: ctrl, requestRender } = eng;
+    let lastTs = performance.now();
+    const durationMs = 24000 / tourSpeed;
+
+    const onUserStart = () => {
+      setIsTourPlaying(false);
+    };
+    ctrl.addEventListener('start', onUserStart);
+
+    const stepTour = (now) => {
+      const dt = Math.min(100, now - lastTs);
+      lastTs = now;
+      tourProgressRef.current += dt / durationMs;
+      if (tourProgressRef.current >= 1) {
+        tourProgressRef.current = 0;
+        setIsTourPlaying(false);
+        return;
+      }
+      const kp = sceneTransform.minKp + tourProgressRef.current * sceneTransform.spanKp;
+      const target = toPipeWorld(kp);
+      const tan = getTangentAt(kp);
+      const norm = { x: -tan.z, z: tan.x };
+      const dist = isTrueScale ? 22 : Math.max(18, 22 * horizontalScale);
+      const height = isTrueScale ? 12 : Math.max(12, 14 * horizontalScale);
+      cam.position.set(
+        target.x - tan.x * dist + norm.x * dist * 0.65,
+        target.y + height,
+        target.z - tan.z * dist + norm.z * dist * 0.65
+      );
+      ctrl.target.copy(target);
+      ctrl.update();
+      requestRender(1);
+      tourRafRef.current = requestAnimationFrame(stepTour);
+    };
+    tourRafRef.current = requestAnimationFrame(stepTour);
+
+    return () => {
+      ctrl.removeEventListener('start', onUserStart);
+      if (tourRafRef.current) cancelAnimationFrame(tourRafRef.current);
+      tourRafRef.current = 0;
+    };
+  }, [isTourPlaying, tourSpeed, viewPoints.length, sceneTransform, toPipeWorld, getTangentAt, isTrueScale, horizontalScale]);
+
   if (points.length < 2) return null;
 
   return (
@@ -1295,6 +1499,52 @@ export default function Pipeline3DViewer({
           <button type="button" className="btn btn-outline" onClick={() => applyCameraPreset(cameraPreset)}>
             <RotateCcw size={15} />
             Sıfırla
+          </button>
+          <button
+            type="button"
+            className="btn btn-outline"
+            onClick={handleCapturePng}
+            title="3D sahnenin PNG ekran görüntüsünü kaydet"
+          >
+            <ImageIcon size={15} />
+            PNG Kaydet
+          </button>
+          <button
+            type="button"
+            className={`btn ${isRecording ? 'btn-danger' : 'btn-outline'}`}
+            onClick={handleToggleRecording}
+            title="3D sahneyi video olarak kaydet"
+          >
+            {isRecording ? (
+              <>
+                <Square size={14} />
+                <span className="rec-dot" />
+                REC {String(Math.floor(recordSeconds / 60)).padStart(2, '0')}:{String(recordSeconds % 60).padStart(2, '0')}
+              </>
+            ) : (
+              <>
+                <Video size={15} />
+                Video Kaydet
+              </>
+            )}
+          </button>
+          <button
+            type="button"
+            className={`btn ${isTourPlaying ? 'btn-accent' : 'btn-outline'}`}
+            onClick={() => setIsTourPlaying((v) => !v)}
+            title="Hat boyunca otomatik 3D kamera turu"
+          >
+            {isTourPlaying ? <Pause size={15} /> : <Play size={15} />}
+            {isTourPlaying ? 'Turu Durdur' : 'Kamera Turu'}
+          </button>
+          <button
+            type="button"
+            className="btn btn-outline"
+            onClick={() => setTourSpeed((s) => (s === 1 ? 2 : 1))}
+            title="Kamera turu hızı"
+            style={{ padding: '7px 10px' }}
+          >
+            {tourSpeed}×
           </button>
           <button
             type="button"
@@ -1518,6 +1768,12 @@ export default function Pipeline3DViewer({
           <span>Pmin / Pmax: {fmtNum(activeSection.p_min_bar, 2)} / {fmtNum(activeSection.p_max_bar, 2)} bar</span>
           <span>%SMYS: {fmtNum(activeSection.smys_utilization_pct, 1)}%</span>
           <span>Başlık (1.33×): {fmtNum(activeSection.header_rating_bar, 1)} bar</span>
+        </div>
+      )}
+
+      {captureNotice && (
+        <div className="alert-card ok" style={{ marginBottom: 8, padding: '8px 12px' }}>
+          <span>{captureNotice}</span>
         </div>
       )}
 

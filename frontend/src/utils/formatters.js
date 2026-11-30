@@ -19,8 +19,9 @@ export function formatKp(kpM) {
   const num = Number(kpM);
   const sign = num < 0 ? '-' : '';
   const absVal = Math.abs(num);
-  const km = Math.floor(absVal / 1000);
-  const rem = absVal - km * 1000;
+  const rounded = Math.round(absVal * 10) / 10;
+  const km = Math.floor(rounded / 1000);
+  const rem = rounded - km * 1000;
   if (Math.abs(rem - Math.round(rem)) < 0.05) {
     return `${sign}${km}+${String(Math.round(rem)).padStart(3, '0')}`;
   }
@@ -48,13 +49,13 @@ export const FEATURE_LABELS = {
 };
 
 export const SECTION_COLORS = [
-  '#2563eb',
+  '#0f3d68',
   '#0f766e',
   '#b45309',
-  '#7c3aed',
-  '#047857',
-  '#be185d',
+  '#1d4ed8',
+  '#15803d',
   '#0369a1',
+  '#475569',
 ];
 
 /**
