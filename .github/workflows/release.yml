@@ -113,7 +113,7 @@ jobs:
           python -m pytest -q
 
   build-windows:
-    name: Windows (.exe x64)
+    name: Windows (Setup EXE + Portable ZIP x64)
     needs: [version_gate, test]
     runs-on: windows-latest
     timeout-minutes: 45
@@ -145,7 +145,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt "pyinstaller>=6.10,<7"
 
-      - name: Bundle LibreDWG (dwg2dxf.exe + DLLs)
+      - name: Bundle LibreDWG (dwg2dxf.exe + companion DLLs)
         shell: pwsh
         run: |
           $url = "https://github.com/LibreDWG/libredwg/releases/download/0.15/libredwg-0.15-win64.zip"
@@ -158,48 +158,120 @@ jobs:
           $dwgExe = Get-ChildItem -Path $extractDir -Recurse -Filter "dwg2dxf.exe" | Select-Object -First 1
           if (-not $dwgExe) { throw "dwg2dxf.exe bulunamadi!" }
           Copy-Item -LiteralPath $dwgExe.FullName -Destination ".\bundled_bin\" -Force
-          Get-ChildItem -Path $extractDir -Recurse -Filter "*.dll" | ForEach-Object {
+
+          # Copy ONLY root companion DLLs next to dwg2dxf.exe (skip lib/python*/_LibreDWG.dll)
+          Get-ChildItem -Path $dwgExe.DirectoryName -File -Filter "*.dll" | ForEach-Object {
             Copy-Item -LiteralPath $_.FullName -Destination ".\bundled_bin\" -Force
           }
+
+          $dxf2dwg = Get-ChildItem -Path $extractDir -Recurse -Filter "dxf2dwg.exe" | Select-Object -First 1
+          if (-not $dxf2dwg) { throw "dxf2dwg.exe bulunamadi!" }
+          "DXF2DWG_EXE=$($dxf2dwg.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
           & ".\bundled_bin\dwg2dxf.exe" --version
           Get-ChildItem -Path ".\bundled_bin"
 
-      - name: Build Windows executable
+      - name: Build Windows Setup EXE, Portable ZIP & run DWG smoke test
         shell: pwsh
         run: |
           pyinstaller --clean --noconfirm HydroSection.spec
           $ver = "${{ needs.version_gate.outputs.app_version }}"
-          $exeName = "HydroSection-v$ver-Windows-x64.exe"
-          $srcExe = Join-Path ".\dist" $exeName
-          if (-not (Test-Path -LiteralPath $srcExe)) { throw "Eksik Windows EXE: $srcExe" }
-          $size = (Get-Item -LiteralPath $srcExe).Length
-          if ($size -lt 15MB) { throw "Windows EXE beklenenden kucuk: $size bytes" }
+          $distDir = ".\dist\HydroSection"
+          $appExe = Join-Path $distDir "HydroSection.exe"
+          $bundledDwg = Join-Path $distDir "_internal\bin\dwg2dxf.exe"
+          if (-not (Test-Path -LiteralPath $appExe)) { throw "Eksik Windows EXE: $appExe" }
+          if (-not (Test-Path -LiteralPath $bundledDwg)) { throw "Eksik gomulu dwg2dxf.exe: $bundledDwg" }
 
-          New-Item -ItemType Directory -Path ".\release" -Force | Out-Null
-          $dstExe = Join-Path ".\release" $exeName
-          Copy-Item -LiteralPath $srcExe -Destination $dstExe -Force
-
-          # Smoke test packaged Windows executable
-          $proc = Start-Process -FilePath $dstExe -ArgumentList "--no-browser","--port","18090" -PassThru
+          # Smoke test packaged Windows executable (health, dwg2dxf=true, and Turkish-named DWG /api/parse)
+          $proc = Start-Process -FilePath $appExe -ArgumentList "--no-browser","--port","18090" -PassThru
           try {
             $ok = $false
-            for ($i = 0; $i -lt 30; $i++) {
+            $health = $null
+            for ($i = 0; $i -lt 40; $i++) {
               try {
-                $resp = Invoke-RestMethod -Uri "http://127.0.0.1:18090/api/health" -TimeoutSec 1
-                if ($resp.status -eq "ok") { $ok = $true; break }
+                $health = Invoke-RestMethod -Uri "http://127.0.0.1:18090/api/health" -TimeoutSec 1
+                if ($health.status -eq "ok") { $ok = $true; break }
               } catch {}
               Start-Sleep -Milliseconds 500
             }
             if (-not $ok) { throw "Windows EXE smoke test basarisiz: /api/health yanit vermedi." }
+            if (-not $health.dwg2dxf) { throw "Windows EXE smoke test basarisiz: health.dwg2dxf false dondu." }
+
+            $pyLines = @(
+              'import os, subprocess, tempfile',
+              'from pathlib import Path',
+              'import ezdxf, httpx',
+              'dxf2dwg = os.environ["DXF2DWG_EXE"]',
+              'with tempfile.TemporaryDirectory() as tmp:',
+              '    dxf_p = Path(tmp) / "smoke.dxf"',
+              '    dwg_p = Path(tmp) / "\u015e\u0131rnak_\u00d6rnek_01.dwg"',
+              '    doc = ezdxf.new("R2000")',
+              '    msp = doc.modelspace()',
+              '    msp.add_lwpolyline([(0.0, 850.0), (500.0, 875.0), (1000.0, 860.0)])',
+              '    msp.add_text("0+000", dxfattribs={"insert": (0.0, 840.0), "height": 2.5})',
+              '    msp.add_text("1+000", dxfattribs={"insert": (1000.0, 840.0), "height": 2.5})',
+              '    doc.saveas(str(dxf_p))',
+              '    subprocess.run([dxf2dwg, "-y", "-o", str(dwg_p), str(dxf_p)], check=True)',
+              '    with dwg_p.open("rb") as fh:',
+              '        resp = httpx.post("http://127.0.0.1:18090/api/parse", files={"files": (dwg_p.name, fh, "application/acad")}, timeout=30.0)',
+              '    assert resp.status_code == 200, f"DWG parse HTTP {resp.status_code}: {resp.text}"',
+              '    pts = resp.json()["profile"]["points"]',
+              '    assert len(pts) >= 3, f"Beklenen en az 3 profil noktasi, gelen: {len(pts)}"',
+              '    print(f"Windows packaged DWG smoke test PASSED: {len(pts)} points extracted.")'
+            )
+            ($pyLines -join "`n") | python -
+            if ($LASTEXITCODE -ne 0) { throw "Windows packaged DWG parse smoke test basarisiz." }
           } finally {
             if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
           }
 
-          $hash = (Get-FileHash -LiteralPath $dstExe -Algorithm SHA256).Hash.ToLower()
-          $shaPath = Join-Path ".\release" "$exeName.sha256.txt"
+          # Locate or install Inno Setup 6
+          $isccCandidates = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles}\Inno Setup 6\ISCC.exe",
+            "${env:LOCALAPPDATA}\Programs\Inno Setup 6\ISCC.exe"
+          )
+          $iscc = $isccCandidates | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+          if (-not $iscc) {
+            $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+            if ($cmd) { $iscc = $cmd.Source }
+          }
+          if (-not $iscc) {
+            Write-Host "Inno Setup 6 kuruluyor..."
+            choco install innosetup -y --no-progress | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw "Inno Setup kurulumu basarisiz." }
+            $iscc = $isccCandidates | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+            if (-not $iscc) {
+              $cmdAfter = Get-Command iscc -ErrorAction SilentlyContinue
+              if ($cmdAfter) { $iscc = $cmdAfter.Source }
+            }
+          }
+          if (-not $iscc) { throw "ISCC.exe bulunamadi." }
+
+          New-Item -ItemType Directory -Path ".\release" -Force | Out-Null
+          & $iscc "/DMyAppVersion=$ver" ".\installer\hydrosection.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup derlemesi basarisiz (kod $LASTEXITCODE)." }
+
+          $setupName = "HydroSection-v$ver-Windows-x64-Setup.exe"
+          $setupPath = Join-Path ".\release" $setupName
+          if (-not (Test-Path -LiteralPath $setupPath)) { throw "Eksik Windows Setup EXE: $setupPath" }
+          $setupSize = (Get-Item -LiteralPath $setupPath).Length
+          if ($setupSize -lt 15MB) { throw "Windows Setup EXE beklenenden kucuk: $setupSize bytes" }
+
+          $portableName = "HydroSection-v$ver-Windows-x64-Portable.zip"
+          $portablePath = Join-Path ".\release" $portableName
+          Compress-Archive -Path "$distDir\*" -DestinationPath $portablePath -Force
+          if (-not (Test-Path -LiteralPath $portablePath)) { throw "Eksik Windows Portable ZIP: $portablePath" }
+          $portableSize = (Get-Item -LiteralPath $portablePath).Length
+
           $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-          [System.IO.File]::WriteAllText($shaPath, "$hash  $exeName`n", $utf8NoBom)
-          Write-Host "Hazir: $exeName ($([math]::Round($size / 1MB, 1)) MB), SHA256: $hash"
+          foreach ($item in @($setupPath, $portablePath)) {
+            $name = [System.IO.Path]::GetFileName($item)
+            $hash = (Get-FileHash -LiteralPath $item -Algorithm SHA256).Hash.ToLower()
+            $shaPath = Join-Path ".\release" "$name.sha256.txt"
+            [System.IO.File]::WriteAllText($shaPath, "$hash  $name`n", $utf8NoBom)
+            Write-Host "Hazir: $name ($([math]::Round((Get-Item -LiteralPath $item).Length / 1MB, 1)) MB), SHA256: $hash"
+          }
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
@@ -368,7 +440,8 @@ jobs:
           NGTL 5007 (4-NGTL 0-GN-P-002-5007 R4) uyumlu **tamamen offline** boru hattı hidrostatik test bölümleme, 3D arazi/kanal görüntüleme, kurumsal hesap & A3 2D profil PDF raporu ve Google Earth (`.kmz`) dışa aktarım uygulaması.
 
           ## Kurulum Dosyaları
-          - **Windows (64-bit):** `HydroSection-v{ver}-Windows-x64.exe` (tek dosya çalıştırılabilir uygulama)
+          - **Windows (64-bit Kurulum Sihirbazı - Önerilen):** `HydroSection-v{ver}-Windows-x64-Setup.exe` (Masaüstü/Başlat kısayolu ve kalıcı DWG motoru kurulumu, yönetici izni gerektirmez)
+          - **Windows (64-bit Taşınabilir ZIP):** `HydroSection-v{ver}-Windows-x64-Portable.zip` (kurulumsuz doğrudan açıp çalıştırma)
           - **macOS (Apple Silicon M1 / M2 / M3 / M4+):** `HydroSection-v{ver}-macOS-arm64.dmg`
 
           ## Çalıştırma Notları

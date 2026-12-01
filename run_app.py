@@ -14,10 +14,32 @@ import urllib.request
 import webbrowser
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from typing import TextIO
 
 import uvicorn
 
 from backend.main import app
+from section_engine.parsers.dwg_dxf_parser import find_dwg2dxf_binary
+from section_engine.version import APP_VERSION
+
+_STDIO_LOG_STREAM: TextIO | None = None
+_STDIN_NULL_STREAM: TextIO | None = None
+
+
+def _harden_windows_process() -> None:
+    """Suppress Windows critical error modals and bypass local loopback proxies."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        kernel32 = getattr(ctypes, "windll", None) and ctypes.windll.kernel32  # type: ignore[attr-defined]
+        if kernel32 is not None:
+            kernel32.SetErrorMode(0x0001 | 0x0002 | 0x8000)
+    except Exception:
+        pass
+    os.environ.setdefault("NO_PROXY", "127.0.0.1,localhost")
+    os.environ.setdefault("no_proxy", "127.0.0.1,localhost")
 
 
 def _log_file_path() -> Path:
@@ -33,9 +55,22 @@ def _log_file_path() -> Path:
 
 
 def _configure_logging() -> Path:
+    global _STDIO_LOG_STREAM, _STDIN_NULL_STREAM
     log_path = _log_file_path()
     try:
         log_path.parent.mkdir(parents=True, exist_ok=True)
+        if getattr(sys, "frozen", False):
+            if sys.stdout is None or sys.stderr is None:
+                stream = open(log_path, "a", encoding="utf-8", buffering=1)  # noqa: SIM115
+                _STDIO_LOG_STREAM = stream
+                if sys.stdout is None:
+                    sys.stdout = stream
+                if sys.stderr is None:
+                    sys.stderr = stream
+            if sys.stdin is None:
+                stdin_stream = open(os.devnull, "r", encoding="utf-8")  # noqa: SIM115
+                _STDIN_NULL_STREAM = stdin_stream
+                sys.stdin = stdin_stream
         root_logger = logging.getLogger()
         if not any(isinstance(h, RotatingFileHandler) for h in root_logger.handlers):
             handler = RotatingFileHandler(
@@ -79,6 +114,23 @@ def _is_hydrosection_running(host: str, port: int, timeout_s: float = 0.5) -> bo
         return False
 
 
+def _can_reuse_running_instance(host: str, port: int, timeout_s: float = 0.5) -> bool:
+    """Reuse an already-running server only if its version and DWG capability match this binary."""
+    url = f"http://{host}:{port}/api/health"
+    try:
+        with urllib.request.urlopen(url, timeout=timeout_s) as resp:
+            if getattr(resp, "status", 200) != 200:
+                return False
+            data = json.loads(resp.read(4096).decode("utf-8", errors="replace"))
+            if not isinstance(data, dict) or data.get("status") != "ok":
+                return False
+            if data.get("version") != APP_VERSION:
+                return False
+            return bool(data.get("dwg2dxf")) or find_dwg2dxf_binary() is None
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+        return False
+
+
 def _wait_for_health(
     host: str,
     port: int,
@@ -110,9 +162,10 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    _harden_windows_process()
     _configure_logging()
 
-    if not args.new_instance and _is_hydrosection_running(args.host, args.port):
+    if not args.new_instance and _can_reuse_running_instance(args.host, args.port):
         if not args.no_browser:
             webbrowser.open(f"http://{args.host}:{args.port}")
         return

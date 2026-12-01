@@ -657,6 +657,57 @@ def test_real_botas_edge_cases_od_inch_columnar_pdf_empty_excel_and_negative_kp(
     assert 1900.0 <= res_pdf.points[1].ground_elev_m <= 2010.0
 
 
+def test_dwg_internal_bin_lookup_and_turkish_filename_roundtrip(monkeypatch, tmp_path: pathlib.Path):
+    import os
+    import sys
+    from section_engine.parsers.dwg_dxf_parser import find_dwg2dxf_binary
+
+    # 1. Verify _internal/bin next to sys.executable is found without _MEIPASS
+    fake_app_dir = tmp_path / "HydroSection"
+    fake_exe = fake_app_dir / "HydroSection"
+    internal_bin = fake_app_dir / "_internal" / "bin"
+    internal_bin.mkdir(parents=True)
+    fake_exe.write_bytes(b"")
+    fake_dwg_bin = internal_bin / ("dwg2dxf.exe" if os.name == "nt" else "dwg2dxf")
+    fake_dwg_bin.write_bytes(b"bin")
+    fake_dwg_bin.chmod(0o755)
+
+    monkeypatch.delattr(sys, "_MEIPASS", raising=False)
+    monkeypatch.setattr(sys, "executable", str(fake_exe))
+    assert pathlib.Path(find_dwg2dxf_binary() or "").resolve() == fake_dwg_bin.resolve()
+
+
+def test_dwg_unicode_path_and_minimal_fallback_roundtrip(tmp_path: pathlib.Path):
+    import shutil
+    import subprocess
+    import ezdxf
+    from section_engine.parsers.dwg_dxf_parser import find_dwg2dxf_binary, parse_cad_file
+
+    dwg2dxf = find_dwg2dxf_binary()
+    dxf2dwg = shutil.which("dxf2dwg") or str(pathlib.Path.home() / ".local" / "bin" / "dxf2dwg")
+    if not dwg2dxf or not pathlib.Path(dxf2dwg).is_file():
+        pytest.skip("LibreDWG dwg2dxf/dxf2dwg not installed in test environment")
+
+    uni_dir = tmp_path / "Şırnak_İdil_Paftalar"
+    uni_dir.mkdir(parents=True)
+    dxf_p = uni_dir / "smoke.dxf"
+    dwg_p = uni_dir / "Şırnak_Örnek_01.dwg"
+
+    doc = ezdxf.new("R2000")
+    msp = doc.modelspace()
+    msp.add_lwpolyline([(0.0, 850.0), (500.0, 875.0), (1000.0, 860.0)])
+    msp.add_text("0+000", dxfattribs={"insert": (0.0, 840.0), "height": 2.5})
+    msp.add_text("1+000", dxfattribs={"insert": (1000.0, 840.0), "height": 2.5})
+    doc.saveas(str(dxf_p))
+
+    subprocess.run([dxf2dwg, "-y", "-o", str(dwg_p), str(dxf_p)], check=True)
+    sheet = parse_cad_file(dwg_p)
+    assert len(sheet.points) >= 3
+    assert sheet.points[0].kp_m == pytest.approx(0.0)
+    assert sheet.points[-1].kp_m == pytest.approx(1000.0)
+
+
+
 
 
 

@@ -2,6 +2,14 @@
 
 Bu projedeki önemli değişiklikler [Semantic Versioning](https://semver.org/lang/tr/) kurallarına göre aşağıda belgelenir.
 
+## [1.2.1] - 2026-12-01
+
+### İyileştirildi ve Düzeltildi
+- **Windows Kurulum Sihirbazı (`Setup.exe`) + Taşınabilir ZIP Paketi:** Windows dağıtımı PyInstaller tek-klasör (`--onedir` + Inno Setup 6 `HydroSection-v1.2.1-Windows-x64-Setup.exe`) mimarisine geçirildi; böylece `%TEMP%\_MEI*` içindeki `dwg2dxf.exe` geçici dosya/antivirüs silinme ve geçici yol bozulmaları kalıcı olarak giderildi. Kurulum sihirbazı eski arka plan `HydroSection` süreçlerini otomatik sonlandırır ve yönetici izni gerektirmez.
+- **Kesintisiz `.DWG` Dönüşümü ve Unicode Yol Koruması:** `dwg2dxf.exe` ANSI yol sınırlamasına karşı geçici çalışma dizininde ASCII dosya adıyla dönüştürme, `dwg2dxf -m` (`--minimal`) + `ezdxf.recover` geri dönüşü ve `_internal/bin` arama önceliği eklendi. Gereksiz `_LibreDWG.dll` çiftlemesi paket dışı bırakıldı (~45 MB boyut azaltımı).
+- **Sürüm ve Yetenek Duyarlı Başlatıcı:** `run_app.py`, port `8090` üzerinde çalışan eski sürüm veya `dwg2dxf` yeteneği olmayan bir oturumu yeniden kullanmak yerine yeni yerel örnek başlatır; uygulama içi güncelleyici `Windows-x64-Setup.exe` paketini otomatik tercih eder.
+- **CI Gerçek `.DWG` Smoke Testi:** GitHub Actions Windows derlemesinde paketlenen uygulamanın `/api/health` (`dwg2dxf: true`) ve Türkçe dosya adlı `.dwg` yükleme (`/api/parse`) testleri zorunlu kapı olarak eklendi.
+
 ## [1.2.0] - 2026-12-01
 
 ### Eklendi

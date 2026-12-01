@@ -92,6 +92,32 @@ def test_parse_semver_and_platform_assets():
     assert win_main["name"].endswith(".exe")
     assert win_sha["name"].endswith(".exe.sha256.txt")
 
+    setup_and_portable_assets = [
+        {
+            "name": "HydroSection-v1.2.1-Windows-x64-Portable.zip",
+            "size": 200000000,
+            "browser_download_url": "https://github.com/SLedgehammer-dev12/Hydrostatik-Test-Section/releases/download/v1.2.1/HydroSection-v1.2.1-Windows-x64-Portable.zip",
+        },
+        {
+            "name": "HydroSection-v1.2.1-Windows-x64-Portable.zip.sha256.txt",
+            "size": 102,
+            "browser_download_url": "https://github.com/SLedgehammer-dev12/Hydrostatik-Test-Section/releases/download/v1.2.1/HydroSection-v1.2.1-Windows-x64-Portable.zip.sha256.txt",
+        },
+        {
+            "name": "HydroSection-v1.2.1-Windows-x64-Setup.exe",
+            "size": 160000000,
+            "browser_download_url": "https://github.com/SLedgehammer-dev12/Hydrostatik-Test-Section/releases/download/v1.2.1/HydroSection-v1.2.1-Windows-x64-Setup.exe",
+        },
+        {
+            "name": "HydroSection-v1.2.1-Windows-x64-Setup.exe.sha256.txt",
+            "size": 102,
+            "browser_download_url": "https://github.com/SLedgehammer-dev12/Hydrostatik-Test-Section/releases/download/v1.2.1/HydroSection-v1.2.1-Windows-x64-Setup.exe.sha256.txt",
+        },
+    ]
+    setup_main, setup_sha = detect_platform_asset(setup_and_portable_assets, system="Windows", machine="AMD64")
+    assert setup_main["name"] == "HydroSection-v1.2.1-Windows-x64-Setup.exe"
+    assert setup_sha["name"] == "HydroSection-v1.2.1-Windows-x64-Setup.exe.sha256.txt"
+
 
 def test_check_for_updates_states(monkeypatch):
     # 1. Newer version available

@@ -95,7 +95,11 @@ bundled_bin_dir = ROOT / "bundled_bin"
 if bundled_bin_dir.is_dir():
     for item in bundled_bin_dir.iterdir():
         if item.is_file():
-            binaries.append((str(item), "bin"))
+            if sys.platform == "win32":
+                # Keep dwg2dxf.exe and companion DLLs together in _internal/bin without root duplication
+                datas.append((str(item), "bin"))
+            else:
+                binaries.append((str(item), "bin"))
 
 a = Analysis(
     [str(ROOT / "run_app.py")],
@@ -115,17 +119,24 @@ if sys.platform == "win32":
     exe = EXE(
         pyz,
         a.scripts,
-        a.binaries,
-        a.zipfiles,
-        a.datas,
         [],
-        name=f"HydroSection-v{APP_VERSION}-Windows-x64",
+        exclude_binaries=True,
+        name="HydroSection",
         debug=False,
         bootloader_ignore_signals=False,
         strip=False,
         upx=False,
         console=False,
         icon=str(ROOT / "assets" / "icons" / "HydroSection.ico"),
+    )
+    coll = COLLECT(
+        exe,
+        a.binaries,
+        a.zipfiles,
+        a.datas,
+        strip=False,
+        upx=False,
+        name="HydroSection",
     )
 elif sys.platform == "darwin":
     exe = EXE(

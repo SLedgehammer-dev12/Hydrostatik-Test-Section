@@ -89,12 +89,30 @@ def detect_platform_asset(
     else:
         win_x64_tags = ("x64", "amd64", "x86_64", "win64")
         if arch in ("amd64", "x86_64", "x64", ""):
-            main_asset = next(
-                (a for a in main_candidates if any(t in str(a.get("name", "")).lower() for t in win_x64_tags)),
-                main_candidates[0],
+            main_asset = (
+                next(
+                    (
+                        a
+                        for a in main_candidates
+                        if "setup" in str(a.get("name", "")).lower()
+                        and any(t in str(a.get("name", "")).lower() for t in win_x64_tags)
+                    ),
+                    None,
+                )
+                or next(
+                    (a for a in main_candidates if "setup" in str(a.get("name", "")).lower()),
+                    None,
+                )
+                or next(
+                    (a for a in main_candidates if any(t in str(a.get("name", "")).lower() for t in win_x64_tags)),
+                    main_candidates[0],
+                )
             )
         else:
-            main_asset = main_candidates[0]
+            main_asset = next(
+                (a for a in main_candidates if "setup" in str(a.get("name", "")).lower()),
+                main_candidates[0],
+            )
 
     if main_asset is None:
         return (None, None)

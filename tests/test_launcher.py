@@ -67,3 +67,33 @@ def test_is_hydrosection_running_and_wait_for_health(monkeypatch):
 
     monkeypatch.setattr("urllib.request.urlopen", mock_fail)
     assert run_app._is_hydrosection_running("127.0.0.1", 8090) is False
+
+
+def test_can_reuse_running_instance_checks_version_and_dwg(monkeypatch):
+    def mock_old_version(url, timeout=0.5):
+        return _HealthResp(
+            json.dumps({"status": "ok", "version": "1.0.0", "dwg2dxf": False}).encode("utf-8"),
+            status=200,
+        )
+
+    monkeypatch.setattr("urllib.request.urlopen", mock_old_version)
+    assert run_app._can_reuse_running_instance("127.0.0.1", 8090) is False
+
+    def mock_same_ver_no_dwg(url, timeout=0.5):
+        return _HealthResp(
+            json.dumps({"status": "ok", "version": APP_VERSION, "dwg2dxf": False}).encode("utf-8"),
+            status=200,
+        )
+
+    monkeypatch.setattr("urllib.request.urlopen", mock_same_ver_no_dwg)
+    monkeypatch.setattr("run_app.find_dwg2dxf_binary", lambda: "/tmp/dwg2dxf")
+    assert run_app._can_reuse_running_instance("127.0.0.1", 8090) is False
+
+    def mock_same_ver_with_dwg(url, timeout=0.5):
+        return _HealthResp(
+            json.dumps({"status": "ok", "version": APP_VERSION, "dwg2dxf": True}).encode("utf-8"),
+            status=200,
+        )
+
+    monkeypatch.setattr("urllib.request.urlopen", mock_same_ver_with_dwg)
+    assert run_app._can_reuse_running_instance("127.0.0.1", 8090) is True

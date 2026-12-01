@@ -73,6 +73,7 @@ def _extract_od_from_texts(texts: list[tuple[str, float, float, str]]) -> float 
     return None
 
 import ezdxf
+from ezdxf import recover
 from section_engine.domain.models import (
     ElevationPoint,
     HorizontalCurve,
@@ -107,17 +108,27 @@ def find_dwg2dxf_binary() -> str | None:
         search_dirs.append(Path(meipass))
 
     exe_dir = Path(sys.executable).resolve().parent
+    search_dirs.append(exe_dir / "_internal" / "bin")
     search_dirs.append(exe_dir / "bin")
     search_dirs.append(exe_dir)
 
     repo_root = Path(__file__).resolve().parents[2]
     search_dirs.append(repo_root / "bundled_bin")
 
+    if os.name == "nt":
+        local_appdata = os.environ.get("LOCALAPPDATA")
+        if local_appdata:
+            search_dirs.append(Path(local_appdata) / "Programs" / "HydroSection" / "_internal" / "bin")
+            search_dirs.append(Path(local_appdata) / "Programs" / "HydroSection" / "bin")
+
     for directory in search_dirs:
         for exe_name in exe_names:
             cand = directory / exe_name
-            if cand.is_file() and (os.name == "nt" or os.access(cand, os.X_OK)):
-                return str(cand)
+            try:
+                if cand.is_file() and (os.name == "nt" or os.access(cand, os.X_OK)):
+                    return str(cand)
+            except OSError:
+                continue
 
     candidates: list[str | None] = [
         shutil.which("dwg2dxf"),
@@ -136,33 +147,52 @@ def find_dwg2dxf_binary() -> str | None:
         candidates.append(r"C:\LibreDWG\bin\dwg2dxf.exe")
 
     for cand in candidates:
-        if cand and os.path.isfile(cand) and (os.name == "nt" or os.access(cand, os.X_OK)):
-            return cand
+        if not cand:
+            continue
+        try:
+            if os.path.isfile(cand) and (os.name == "nt" or os.access(cand, os.X_OK)):
+                return cand
+        except OSError:
+            continue
     return None
 
 
-def _convert_dwg_to_dxf(dwg_path: Path, tmp_dir: Path) -> Path:
+def _convert_dwg_to_dxf(dwg_path: Path, tmp_dir: Path, *, minimal: bool = False) -> Path:
     binary = find_dwg2dxf_binary()
     if not binary:
         raise RuntimeError(
             ".DWG dosyalarını okumak için yerel 'dwg2dxf' (LibreDWG) dönüştürücüsü gereklidir. "
             "Alternatif olarak dosyayı AutoCAD/QCAD ile .DXF olarak kaydedip yükleyebilirsiniz."
         )
-    out_dxf = tmp_dir / f"{dwg_path.stem}.dxf"
+
+    work_in = tmp_dir / "input.dwg"
+    if not work_in.exists():
+        shutil.copyfile(dwg_path, work_in)
+
+    out_name = "output_min.dxf" if minimal else "output.dxf"
+    out_dxf = tmp_dir / out_name
+
+    bin_dir = str(Path(binary).resolve().parent)
+    env = os.environ.copy()
+    existing_path = env.get("PATH", "")
+    env["PATH"] = f"{bin_dir}{os.pathsep}{existing_path}" if existing_path else bin_dir
+
     run_kwargs: dict[str, object] = {
         "capture_output": True,
         "text": True,
         "encoding": "utf-8",
         "errors": "replace",
         "timeout": 180,
-        "cwd": str(Path(binary).resolve().parent),
+        "cwd": str(tmp_dir),
+        "env": env,
     }
     if os.name == "nt":
         run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 
+    cmd = [binary, *(["-m"] if minimal else []), "-y", "-o", out_name, "input.dwg"]
     try:
         proc = subprocess.run(
-            [binary, "-o", str(out_dxf), str(dwg_path)],
+            cmd,
             **run_kwargs,  # type: ignore[arg-type]
         )
     except subprocess.TimeoutExpired as exc:
@@ -178,6 +208,15 @@ def _convert_dwg_to_dxf(dwg_path: Path, tmp_dir: Path) -> Path:
             f"DWG->DXF dönüşümü başarısız ({dwg_path.name}): {(proc.stderr or proc.stdout or '').strip()}"
         )
     return out_dxf
+
+
+def _read_dxf_document(dxf_path: Path):
+    """Read DXF with normal loader first and fall back to ezdxf.recover on minor structural flaws."""
+    try:
+        return ezdxf.readfile(str(dxf_path))
+    except (ezdxf.DXFError, ValueError):
+        doc, _ = recover.readfile(str(dxf_path))
+        return doc
 
 
 def _extract_texts(msp) -> list[tuple[str, float, float, str]]:
@@ -759,16 +798,24 @@ def parse_cad_file(file_path: str | Path, original_name: str | None = None) -> P
     filename = original_name or path.name
     ext = path.suffix.lower()
 
+    if ext not in (".dwg", ".dxf"):
+        raise ValueError(f"Desteklenmeyen CAD uzantısı: {ext}")
+
     try:
         if ext == ".dwg":
             with tempfile.TemporaryDirectory() as tmp:
-                dxf_path = _convert_dwg_to_dxf(path, Path(tmp))
-                doc = ezdxf.readfile(str(dxf_path))
-        elif ext == ".dxf":
-            doc = ezdxf.readfile(str(path))
+                tmp_dir = Path(tmp)
+                try:
+                    dxf_path = _convert_dwg_to_dxf(path, tmp_dir, minimal=False)
+                    doc = _read_dxf_document(dxf_path)
+                except (RuntimeError, ezdxf.DXFError, ValueError):
+                    if not find_dwg2dxf_binary():
+                        raise
+                    dxf_path = _convert_dwg_to_dxf(path, tmp_dir, minimal=True)
+                    doc = _read_dxf_document(dxf_path)
         else:
-            raise ValueError(f"Desteklenmeyen CAD uzantısı: {ext}")
-    except (ezdxf.DXFStructureError, OSError) as exc:
+            doc = _read_dxf_document(path)
+    except (ezdxf.DXFError, OSError, ValueError) as exc:
         raise ValueError(f"CAD dosyası okunamadı ({filename}): {exc}") from exc
 
     msp = doc.modelspace()
