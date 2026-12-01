@@ -709,6 +709,365 @@ def test_dwg_unicode_path_and_minimal_fallback_roundtrip(tmp_path: pathlib.Path)
     assert sheet.points[-1].kp_m == pytest.approx(1000.0)
 
 
+def test_grade_to_smys_mapping_and_inch_od_extraction(tmp_path: pathlib.Path):
+    from section_engine.parsers.common import extract_od_mm_from_text, infer_smys_from_grade
+
+    # 1. API 5L / ISO 3183 Grade -> SMYS mapping unit checks
+    assert infer_smys_from_grade("API 5L Gr.B") == pytest.approx(245.0)
+    assert infer_smys_from_grade("API 5L PSL2 B") == pytest.approx(245.0)
+    assert infer_smys_from_grade("L245") == pytest.approx(245.0)
+    assert infer_smys_from_grade("API 5L X42") == pytest.approx(290.0)
+    assert infer_smys_from_grade("X42") == pytest.approx(290.0)
+    assert infer_smys_from_grade("L290") == pytest.approx(290.0)
+    assert infer_smys_from_grade("API 5L X46") == pytest.approx(320.0)
+    assert infer_smys_from_grade("API 5L PSL2 X52") == pytest.approx(360.0)
+    assert infer_smys_from_grade("X56") == pytest.approx(390.0)
+    assert infer_smys_from_grade("API 5L PSL2 X60") == pytest.approx(415.0)
+    assert infer_smys_from_grade("API X65M") == pytest.approx(450.0)
+    assert infer_smys_from_grade("X65 PSL2") == pytest.approx(450.0)
+    assert infer_smys_from_grade("API 5L X70M") == pytest.approx(485.0)
+    assert infer_smys_from_grade("X80") == pytest.approx(555.0)
+    assert infer_smys_from_grade(None) is None
+    assert infer_smys_from_grade("S235JR") is None
+
+    # 2. Inch OD extraction across Turkish CAD/PDF patterns
+    assert extract_od_mm_from_text("CAP : 10'' API 5L X46") == pytest.approx(273.1)
+    assert extract_od_mm_from_text("ÇAP : 40'' API X65M") == pytest.approx(1016.0)
+    assert extract_od_mm_from_text('30" DOĞAL GAZ BORU HATTI') == pytest.approx(762.0)
+
+    # 3. CAD sheet without explicit SMYS line infers SMYS from Grade & OD from inch notation
+    doc = ezdxf.new()
+    msp = doc.modelspace()
+    for idx, (kp_str, g_el, p_el) in enumerate(
+        [("0+000", "100.0", "98.5"), ("0+500", "112.0", "110.5"), ("1+000", "105.0", "103.5")]
+    ):
+        x = idx * 100.0
+        msp.add_text(kp_str, dxfattribs={"layer": "PR_YAZ", "insert": (x, 10.0)})
+        msp.add_text(p_el, dxfattribs={"layer": "PR_YAZ", "insert": (x, 30.0)})
+        msp.add_text(g_el, dxfattribs={"layer": "PR_YAZ", "insert": (x, 50.0)})
+    msp.add_text("CAP : 10'' API 5L X46", dxfattribs={"layer": "TABLO_ANTET", "insert": (0.0, 200.0)})
+    dxf_x46 = tmp_path / "x46_sheet.dxf"
+    doc.saveas(str(dxf_x46))
+
+    cad_sheet = parse_cad_file(dxf_x46)
+    assert cad_sheet.od_mm == pytest.approx(273.1)
+    assert cad_sheet.smys_mpa == pytest.approx(320.0)
+    assert "X46" in (cad_sheet.material_grade or "")
+    assert not any("SMYS değeri" in w for w in cad_sheet.warnings)
+
+    # 4. Explicit SMYS takes precedence over grade inference; 40'' API X65M PDF sheet works
+    pdf_path = tmp_path / "x65m_sheet.pdf"
+    pdf_doc = fitz.open()
+    page = pdf_doc.new_page(width=1000, height=500)
+    page.insert_text((40, 40), "PROJE: ÇAP : 40'' API X65M WT: 12.7 mm")
+    page.insert_text((40, 80), "0+000  500.00  498.50")
+    page.insert_text((40, 100), "1+000  520.00  518.50")
+    pdf_doc.save(str(pdf_path))
+    pdf_doc.close()
+
+    pdf_sheet = parse_pdf_file(pdf_path)
+    assert pdf_sheet.od_mm == pytest.approx(1016.0)
+    assert pdf_sheet.smys_mpa == pytest.approx(450.0)
+    assert pdf_sheet.wt_segments[0].smys_mpa == pytest.approx(450.0)
+
+    pdf_explicit = tmp_path / "explicit_smys.pdf"
+    pdoc2 = fitz.open()
+    p2 = pdoc2.new_page(width=1000, height=500)
+    p2.insert_text((40, 40), "OD: 406.4 mm API 5L X60 SMYS: 430 MPa")
+    p2.insert_text((40, 80), "0+000  100.0")
+    p2.insert_text((40, 100), "1+000  110.0")
+    pdoc2.save(str(pdf_explicit))
+    pdoc2.close()
+    assert parse_pdf_file(pdf_explicit).smys_mpa == pytest.approx(430.0)
+
+
+def test_botas_pr_yaz_filters_interdistance_band_like_68_72(tmp_path: pathlib.Path):
+    doc = ezdxf.new()
+    msp = doc.modelspace()
+    # Reproduce 68_72.DWG: PR_YAZ contains KP, pipe elev, ground elev, and 20.00..22.244 inter-distance band
+    for idx in range(11):
+        x = idx * 40.0
+        kp_txt = f"68+{idx * 20:03d}"
+        pipe_elev = f"{608.5 + idx * 0.4:.3f}"
+        ground_elev = f"{610.2 + idx * 0.4:.3f}"
+        inter_dist = "22.244" if idx == 10 else "20.000"
+        msp.add_text(kp_txt, dxfattribs={"layer": "PR_YAZ", "insert": (x, -955.0)})
+        msp.add_text(pipe_elev, dxfattribs={"layer": "PR_YAZ", "insert": (x, -835.0)})
+        msp.add_text(ground_elev, dxfattribs={"layer": "PR_YAZ", "insert": (x, -710.0)})
+        msp.add_text(inter_dist, dxfattribs={"layer": "PR_YAZ", "insert": (x, -460.0)})
+
+    dxf_path = tmp_path / "botas_68_72_like.dxf"
+    doc.saveas(str(dxf_path))
+    sheet = parse_cad_file(dxf_path)
+    assert sheet.parser_mode == "cad_botas_profile"
+    assert len(sheet.points) == 11
+    assert sheet.points[0].ground_elev_m == pytest.approx(610.2, abs=0.01)
+    assert sheet.points[0].pipe_elev_m == pytest.approx(608.5, abs=0.01)
+    assert sheet.points[-1].ground_elev_m == pytest.approx(614.2, abs=0.01)
+    assert sheet.points[-1].pipe_elev_m == pytest.approx(612.5, abs=0.01)
+
+
+def test_botas_multilayer_some_11rows_and_multistrip_paperspace(tmp_path: pathlib.Path):
+    # (a) PR_ENK_KM + PR_ENK_Z + PR_BORU_UST + BOY_SOME_TABLO_YAZI (11 rows including d and D)
+    doc1 = ezdxf.new()
+    msp1 = doc1.modelspace()
+    for idx, (kp_txt, g_txt, p_txt) in enumerate(
+        [("0+000", "100.5", "99.0"), ("0+500", "125.0", "123.5"), ("1+000", "110.2", "108.7")]
+    ):
+        x = idx * 100.0
+        msp1.add_text(kp_txt, dxfattribs={"layer": "PR_ENK_KM", "insert": (x, 100.0)})
+        msp1.add_text(g_txt, dxfattribs={"layer": "PR_ENK_Z", "insert": (x, 140.0)})
+        msp1.add_text(p_txt, dxfattribs={"layer": "PR_BORU_UST", "insert": (x, 120.0)})
+
+    # 11-row SOME table in BOY_SOME_TABLO_YAZI (centered columns like BTE_SLF_01.DWG)
+    rows_some = [
+        ("SOME", ["PB", "S.1", "S.2"]),
+        ("A", ["-", "211.4183", "45.12"]),
+        ("d", ["-", "0.5", "0.2"]),
+        ("R", ["-", "500.0", "300.0"]),
+        ("T", ["-", "120.0", "80.0"]),
+        ("D", ["-", "230.0", "155.0"]),
+        ("B", ["-", "14.2", "6.1"]),
+        ("TO", ["-", "0+200.00", "0+650.00"]),
+        ("TF", ["-", "0+430.00", "0+805.00"]),
+        ("Y", ["578165.994", "578286.529", "578650.100"]),
+        ("X", ["4067305.060", "4067195.718", "4067010.200"]),
+    ]
+    col_xs = [-10.0, 90.0, 190.0]
+    for r_i, (label, vals) in enumerate(rows_some):
+        ry = 4070.0 - r_i * 25.0
+        msp1.add_text(label, dxfattribs={"layer": "BOY_SOME_TABLO_YAZI", "insert": (-90.0, ry)})
+        for cx, val in zip(col_xs, vals):
+            msp1.add_text(val, dxfattribs={"layer": "BOY_SOME_TABLO_YAZI", "insert": (cx, ry)})
+
+    dxf1 = tmp_path / "bte_slf_like.dxf"
+    doc1.saveas(str(dxf1))
+    s1 = parse_cad_file(dxf1)
+    assert s1.parser_mode == "cad_botas_profile"
+    assert len(s1.points) == 3
+    assert s1.points[1].ground_elev_m == pytest.approx(125.0)
+    assert s1.points[1].pipe_elev_m == pytest.approx(123.5)
+    assert len(s1.horizontal_curves) == 3
+    c1 = next(c for c in s1.horizontal_curves if c.some_no == "S.1")
+    assert c1.easting_m == pytest.approx(578286.529)
+    assert c1.northing_m == pytest.approx(4067195.718)
+    assert c1.arc_length_m == pytest.approx(230.0)
+
+    # (b) Stacked multi-strip profile (Prf Kilometre / Prf Arazi Kotu / Prf Kirmizi Kot) + PaperSpace metadata
+    doc2 = ezdxf.new()
+    msp2 = doc2.modelspace()
+    # Top strip: 0+000 .. 0+400 at Y ~ 2000
+    for idx in range(5):
+        x = idx * 50.0
+        msp2.add_text(f"0+{idx * 100:03d}", dxfattribs={"layer": "Prf Kilometre", "insert": (x, 2000.0)})
+        msp2.add_text(f"{1800.0 + idx * 5:.2f}", dxfattribs={"layer": "Prf Arazi Kotu", "insert": (x, 2040.0)})
+        msp2.add_text(f"{1798.5 + idx * 5:.2f}", dxfattribs={"layer": "Prf Kirmizi Kot", "insert": (x, 2020.0)})
+    # Bottom strip: 0+400 .. 0+800 at Y ~ 0
+    for idx in range(5):
+        x = idx * 50.0
+        msp2.add_text(f"0+{400 + idx * 100:03d}", dxfattribs={"layer": "Prf Kilometre", "insert": (x, 0.0)})
+        msp2.add_text(f"{1820.0 + idx * 4:.2f}", dxfattribs={"layer": "Prf Arazi Kotu", "insert": (x, 40.0)})
+        msp2.add_text(f"{1818.5 + idx * 4:.2f}", dxfattribs={"layer": "Prf Kirmizi Kot", "insert": (x, 20.0)})
+
+    # Trench depth trap layer that should be ignored
+    for idx in range(5):
+        msp2.add_text("2.50", dxfattribs={"layer": "BORU_ALT_KOT", "insert": (idx * 50.0, 10.0)})
+
+    ps = doc2.layouts.new("PP-01")
+    ps.add_text('30" DOĞAL GAZ BORU HATTI API 5L X65', dxfattribs={"layer": "ANTET", "insert": (10.0, 10.0)})
+
+    dxf2 = tmp_path / "multistrip_paperspace.dxf"
+    doc2.saveas(str(dxf2))
+    s2 = parse_cad_file(dxf2)
+    assert s2.parser_mode == "cad_botas_profile"
+    assert s2.points[0].kp_m == pytest.approx(0.0)
+    assert s2.points[-1].kp_m == pytest.approx(800.0)
+    assert len(s2.points) >= 8
+    assert s2.od_mm == pytest.approx(762.0)
+    assert s2.smys_mpa == pytest.approx(450.0)
+
+
+def test_generic_dxf_fallback_descending_kp_and_utm_plan_guard(tmp_path: pathlib.Path):
+    # (a) Descending X -> KP mapping with labeled WT must not raise ValidationError
+    doc1 = ezdxf.new()
+    msp1 = doc1.modelspace()
+    msp1.add_lwpolyline([(0.0, 500.0), (500.0, 540.0), (1000.0, 520.0)])
+    msp1.add_text("4+000", dxfattribs={"insert": (0.0, 480.0)})
+    msp1.add_text("0+000", dxfattribs={"insert": (1000.0, 480.0)})
+    msp1.add_text("et kalınlığı = 8.7 mm", dxfattribs={"insert": (500.0, 460.0)})
+    dxf_desc = tmp_path / "descending_kp.dxf"
+    doc1.saveas(str(dxf_desc))
+
+    s_desc = parse_cad_file(dxf_desc)
+    assert len(s_desc.points) == 3
+    assert s_desc.points[0].kp_m == pytest.approx(0.0)
+    assert s_desc.points[-1].kp_m == pytest.approx(4000.0)
+    assert s_desc.wt_segments[0].start_kp_m == pytest.approx(0.0)
+    assert s_desc.wt_segments[0].end_kp_m == pytest.approx(4000.0)
+    assert s_desc.wt_segments[0].wall_thickness_mm == pytest.approx(8.7)
+
+    # (b) Plan-only DWG/DXF with UTM coordinates (Y = 4.34M m) must NOT emit fake terrain elevation
+    doc2 = ezdxf.new()
+    msp2 = doc2.modelspace()
+    msp2.add_lwpolyline([(500000.0, 4341100.0), (501500.0, 4342200.0), (503000.0, 4343000.0)])
+    msp2.add_text("KM : 0+000 - 4+000", dxfattribs={"layer": "KAPAK_YAZI", "insert": (500000.0, 4341000.0)})
+    dxf_utm = tmp_path / "plan_only_utm.dxf"
+    doc2.saveas(str(dxf_utm))
+
+    s_utm = parse_cad_file(dxf_utm)
+    assert s_utm.points == []
+    assert any("boykesit" in w.lower() or "profil" in w.lower() for w in s_utm.warnings)
+
+
+def test_rotated_vector_pdf_90deg_profile_bands_and_some_table(tmp_path: pathlib.Path):
+    # 1. Rotated 90 deg AutoCAD-style vector PDF with horizontal KP/Ground/Pipe bands, interdistance trap, and SOME table
+    pdf1 = tmp_path / "rotated_tmk_like.pdf"
+    doc1 = fitz.open()
+    p1 = doc1.new_page(width=2409, height=3969)
+    p1.set_rotation(90)  # Visual rect becomes 3969 x 2409
+    derot = p1.derotation_matrix
+
+    def put_vis(vx: float, vy: float, text: str, fontsize: float = 9.0):
+        # Map visual point to unrotated mediabox coords; rotate=90 counter-clockwise so +90 CW page rotation renders horizontal
+        pt = fitz.Point(vx, vy) * derot
+        p1.insert_text(pt, text, fontsize=fontsize, rotate=90)
+
+    put_vis(150, 120, "PROJE: ÇAP : 10'' API 5L X46 ET KALINLIĞI = 6.4 mm", fontsize=11.0)
+
+    # Multi-row SOME table at top
+    some_rows = [
+        (350, "SOME", ["S1", "S2"]),
+        (450, "TO", ["0+050.00", "0+200.00"]),
+        (466, "TF", ["0+070.00", "0+225.00"]),
+        (482, "Y", ["562922.329", "563050.100"]),
+        (498, "X", ["4477100.500", "4477210.800"]),
+    ]
+    for ry, lbl, vals in some_rows:
+        put_vis(200, ry, lbl)
+        for ci, val in enumerate(vals):
+            put_vis(340 + ci * 140, ry, val)
+
+    # Profile text bands: 15 KP stations, 20.00 inter-distance trap, Ground elev, Pipe elev
+    for i in range(15):
+        vx = 250.0 + i * 180.0
+        put_vis(vx, 1848.0, f"0+{i * 20:03d}")
+        put_vis(vx, 1900.0, "20.00" if i < 14 else "21.50")
+        put_vis(vx, 1968.0, f"{1908.106 + i * 0.5:.3f}")
+        put_vis(vx, 2027.0, f"{1906.737 + i * 0.5:.3f}")
+
+    doc1.save(str(pdf1))
+    doc1.close()
+
+    s1 = parse_pdf_file(pdf1)
+    assert s1.parser_mode == "pdf_vector"
+    assert len(s1.points) == 15
+    assert s1.points[0].kp_m == pytest.approx(0.0)
+    assert s1.points[0].ground_elev_m == pytest.approx(1908.106, abs=0.002)
+    assert s1.points[0].pipe_elev_m == pytest.approx(1906.737, abs=0.002)
+    assert s1.od_mm == pytest.approx(273.1)
+    assert s1.smys_mpa == pytest.approx(320.0)
+    assert s1.wt_segments and s1.wt_segments[0].wall_thickness_mm == pytest.approx(6.4)
+    assert len(s1.horizontal_curves) == 2
+    assert s1.horizontal_curves[0].easting_m == pytest.approx(562922.329)
+
+    # 2. Rotated 90 deg graphical vector PDF (only chart axes + polyline, no text kot band)
+    pdf2 = tmp_path / "rotated_graph_only.pdf"
+    doc2 = fitz.open()
+    p2 = doc2.new_page(width=800, height=1200)
+    p2.set_rotation(90)  # visual: 1200 x 800
+    d2 = p2.derotation_matrix
+
+    for idx, elev in enumerate(["2050", "2000", "1950", "1900"]):
+        p2.insert_text(fitz.Point(90.0, 120.0 + idx * 140.0) * d2, elev, fontsize=10, rotate=90)
+    for idx in range(5):
+        p2.insert_text(fitz.Point(160.0 + idx * 200.0, 560.0) * d2, f"{idx}+000", fontsize=10, rotate=90)
+
+    shape = p2.new_shape()
+    pts_vis = [
+        (160.0, 400.0),
+        (360.0, 260.0),
+        (560.0, 190.0),
+        (760.0, 330.0),
+        (960.0, 260.0),
+    ]
+    pts_raw = [fitz.Point(x, y) * d2 for x, y in pts_vis]
+    shape.draw_polyline(pts_raw)
+    shape.finish(color=(0, 0, 0), width=1.5)
+    shape.commit()
+    doc2.save(str(pdf2))
+    doc2.close()
+
+    s2 = parse_pdf_file(pdf2)
+    assert s2.parser_mode == "pdf_vector"
+    assert len(s2.points) >= 4
+    assert 1940.0 <= s2.points[2].ground_elev_m <= 2040.0
+
+
+def test_sidecar_files_skipped_and_dgn_helpful_error(tmp_path: pathlib.Path):
+    from section_engine.parsers.merger import parse_single_file
+
+    csv_p = tmp_path / "valid.csv"
+    csv_p.write_text("KP;Kot\n0+000;100.0\n1+000;110.0\n", encoding="utf-8")
+
+    dwl_p = tmp_path / "sheet.dwl"
+    dwl_p.write_text("user\n", encoding="utf-8")
+    bak_p = tmp_path / "sheet.bak"
+    bak_p.write_bytes(b"AC1021")
+    ctb_p = tmp_path / "plot.ctb"
+    ctb_p.write_bytes(b"PIA")
+    log_p = tmp_path / "plot.log"
+    log_p.write_text("ok\n", encoding="utf-8")
+
+    profile, summaries = parse_and_merge_files(
+        [
+            (csv_p, "valid.csv"),
+            (dwl_p, "sheet.dwl"),
+            (bak_p, "sheet.bak"),
+            (ctb_p, "plot.ctb"),
+            (log_p, "plot.log"),
+        ],
+        project_name="Yan Dosya Testi",
+    )
+    assert len(summaries) == 1
+    assert len(profile.points) == 2
+    assert not any("dwl" in w.lower() or "bak" in w.lower() or "ctb" in w.lower() for w in profile.warnings)
+
+    with pytest.raises(ValueError):
+        parse_and_merge_files([(dwl_p, "sheet.dwl"), (bak_p, "sheet.bak")])
+
+    dgn_p = tmp_path / "pafta.dgn"
+    dgn_p.write_bytes(b"DGN")
+    with pytest.raises(ValueError, match=r"(?i)microstation.*\.dgn.*\.dwg.*\.dxf"):
+        parse_single_file(dgn_p)
+
+
+def test_botas_dual_kp_rows_pr_yaz_and_pr_enk_km_do_not_leak_interdistance(tmp_path: pathlib.Path):
+    doc = ezdxf.new()
+    msp = doc.modelspace()
+    inter_vals = ["20.000", "20.005", "20.012", "20.028", "20.036", "20.173", "20.410", "20.850", "21.205", "22.100", "23.160"]
+    for idx in range(11):
+        x = idx * 40.0
+        msp.add_text(f"{618.7 + idx * 0.9:.3f}", dxfattribs={"layer": "PR_YAZ", "insert": (x, -733.3)})
+        msp.add_text(f"{621.8 + idx * 0.9:.3f}", dxfattribs={"layer": "PR_YAZ", "insert": (x, -604.1)})
+        # Irregular PR_YAZ vertex KPs (>0.5 m apart from 20 m PR_ENK_KM grid ticks, like 00_04.DWG KP 0+140..3+860)
+        msp.add_text(f"0+{idx * 20 + 1:03d}.003", dxfattribs={"layer": "PR_YAZ", "insert": (x, -455.5)})
+        msp.add_text(inter_vals[idx], dxfattribs={"layer": "PR_YAZ", "insert": (x, -358.0)})
+        msp.add_text(f"0+{idx * 20:03d}.00", dxfattribs={"layer": "PR_ENK_KM", "insert": (x, -292.6)})
+
+    dxf_path = tmp_path / "dual_kp_00_04_like.dxf"
+    doc.saveas(str(dxf_path))
+    sheet = parse_cad_file(dxf_path)
+    assert sheet.parser_mode == "cad_botas_profile"
+    assert len(sheet.points) == 11
+    assert min(p.ground_elev_m for p in sheet.points) > 600.0
+    assert min(p.pipe_elev_m for p in sheet.points if p.pipe_elev_m is not None) > 600.0
+
+
+
+
+
+
+
 
 
 

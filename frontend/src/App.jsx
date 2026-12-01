@@ -572,10 +572,38 @@ export default function App() {
   const appendSelectedFiles = (incomingList) => {
     const incoming = Array.from(incomingList || []);
     if (incoming.length === 0) return;
+    const ignoredExts = new Set(['.dwl', '.dwl2', '.bak', '.ctb', '.stb', '.log', '.tmp', '.err', '.sv$']);
+    const ignoredNames = new Set(['.ds_store', 'thumbs.db']);
+    const dgnNames = [];
+    const usable = [];
+
+    incoming.forEach((f) => {
+      const lowerName = (f.name || '').toLowerCase();
+      const dotIdx = lowerName.lastIndexOf('.');
+      const ext = dotIdx >= 0 ? lowerName.slice(dotIdx) : '';
+      if (ignoredNames.has(lowerName) || ignoredExts.has(ext)) {
+        return;
+      }
+      if (ext === '.dgn') {
+        dgnNames.push(f.name);
+        return;
+      }
+      usable.push(f);
+    });
+
+    if (dgnNames.length > 0) {
+      setError(
+        `MicroStation (.DGN) dosyaları doğrudan okunamaz (${dgnNames.slice(0, 3).join(', ')}${
+          dgnNames.length > 3 ? ` +${dgnNames.length - 3}` : ''
+        }). Lütfen MicroStation veya AutoCAD üzerinden .DWG ya da .DXF olarak dışa aktarıp yükleyin.`
+      );
+    }
+    if (usable.length === 0) return;
+
     setFiles((prev) => {
       const seen = new Set(prev.map((f) => `${f.name}:${f.size}`));
       const merged = [...prev];
-      incoming.forEach((f) => {
+      usable.forEach((f) => {
         const key = `${f.name}:${f.size}`;
         if (!seen.has(key)) {
           seen.add(key);
@@ -596,7 +624,7 @@ export default function App() {
   ];
 
   const sysCapabilities = [
-    `v${health?.version || '1.2.1'}`,
+    `v${health?.version || '1.2.2'}`,
     'Çevrimdışı',
     health?.dwg2dxf ? 'DWG' : null,
     health?.ocr_engine && health.ocr_engine !== 'none' ? `OCR:${health.ocr_engine}` : null,
@@ -1172,7 +1200,7 @@ export default function App() {
         <UpdateModal
           open={updateModalOpen}
           onClose={() => setUpdateModalOpen(false)}
-          currentVersion={health?.version || '1.2.1'}
+          currentVersion={health?.version || '1.2.2'}
         />
 
         <ProjectsModal

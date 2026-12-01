@@ -394,6 +394,50 @@ def test_phase5_exporter_pagination_dynamic_limits_formulas_and_cdata():
     assert "header_rating_bar" in res0 and "vp_m3_per_bar" in res0
 
 
+def test_large_profile_excel_export_is_fast():
+    import time
+    from io import BytesIO
+    import openpyxl
+
+    from section_engine.domain import (
+        ElevationPoint,
+        PipelineProfile,
+        SectioningPolicy,
+        evaluate_custom_splits,
+    )
+    from section_engine.exporters import export_excel_bytes
+
+    pts = [
+        ElevationPoint(
+            kp_m=float(i * 10),
+            ground_elev_m=500.0 + (i % 50) * 0.4,
+            pipe_elev_m=498.5 + (i % 50) * 0.4,
+            source_file=f"pafta_{i // 1000:02d}.dwg",
+        )
+        for i in range(16000)
+    ]
+    prof = PipelineProfile(
+        project_name="Büyük Hat Excel Hız Testi",
+        od_mm=1016.0,
+        default_wall_thickness_mm=14.3,
+        smys_mpa=450.0,
+        points=pts,
+    )
+    policy = SectioningPolicy(max_length_m=20000.0, max_volume_m3=15000.0)
+    plan = evaluate_custom_splits(prof, [20000.0 * k for k in range(1, 8)], policy)
+
+    t0 = time.perf_counter()
+    xlsx_bytes = export_excel_bytes(prof, plan)
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 3.0, f"Excel export 16k nokta için çok yavaş: {elapsed:.2f} s"
+
+    wb = openpyxl.load_workbook(BytesIO(xlsx_bytes), read_only=True)
+    ws7 = wb["Birleştirilmiş Profil"]
+    assert ws7.max_row == 16001
+    wb.close()
+
+
+
 
 
 

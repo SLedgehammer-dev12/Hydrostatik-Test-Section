@@ -9,69 +9,6 @@ import sys
 import tempfile
 from pathlib import Path
 
-INCH_TO_MM: dict[int, float] = {
-    4: 114.3,
-    6: 168.3,
-    8: 219.1,
-    10: 273.1,
-    12: 323.9,
-    14: 355.6,
-    16: 406.4,
-    18: 457.2,
-    20: 508.0,
-    22: 558.8,
-    24: 609.6,
-    26: 660.4,
-    28: 711.2,
-    30: 762.0,
-    32: 812.8,
-    34: 863.6,
-    36: 914.4,
-    38: 965.2,
-    40: 1016.0,
-    42: 1066.8,
-    44: 1117.6,
-    46: 1168.4,
-    48: 1219.2,
-    52: 1320.8,
-    56: 1422.4,
-}
-
-_OD_INCH_SYMBOL_RE = re.compile(r'(?i)(?:Ø|∅)\s*(\d{1,2})\s*(?:"|”|\'\'|INCH)')
-_OD_PIPELINE_INCH_RE = re.compile(
-    r'(?i)(\d{1,2})\s*(?:"|”|\'\'|INCH)\s*(?:GAS\s+PIPELINE|PIPELINE|DOĞAL\s*GAZ|BORU\s*HATTI)'
-)
-
-
-def _extract_od_from_texts(texts: list[tuple[str, float, float, str]]) -> float | None:
-    """Extract main pipeline OD (mm) from explicit mm strings or nominal inch annotations like ( Ø 48\" )."""
-    for _, _, _, t in texts:
-        m = OD_PATTERN.search(t)
-        if m:
-            val = parse_number(m.group(1))
-            if val and 50.0 <= val <= 2000.0:
-                return val
-
-    sym_hits: list[int] = []
-    pipe_hits: list[int] = []
-    for _, _, _, t in texts:
-        up = t.upper()
-        if "ÖLÇÜLERİ" in up or "OLCULERI" in up or "<" in t or ">" in t:
-            continue
-        for m in _OD_INCH_SYMBOL_RE.finditer(t):
-            inch_val = int(m.group(1))
-            if 4 <= inch_val <= 60:
-                sym_hits.append(inch_val)
-        for m in _OD_PIPELINE_INCH_RE.finditer(t):
-            inch_val = int(m.group(1))
-            if 4 <= inch_val <= 60:
-                pipe_hits.append(inch_val)
-
-    chosen_inch = (max(sym_hits) if sym_hits else None) or (max(pipe_hits) if pipe_hits else None)
-    if chosen_inch is not None:
-        return INCH_TO_MM.get(chosen_inch, round(chosen_inch * 25.4, 1))
-    return None
-
 import ezdxf
 from ezdxf import recover
 from section_engine.domain.models import (
@@ -87,14 +24,99 @@ from .common import (
     CLASS_PATTERN,
     DESIGN_P_PATTERN,
     GRADE_PATTERN,
+    INCH_TO_MM,
+    KP_PATTERN,
+    LABELED_WT_PATTERN,
     OD_PATTERN,
     SMYS_PATTERN,
     WT_PATTERN,
     ParsedSheet,
     classify_feature_text,
+    extract_od_mm_from_lines,
+    infer_smys_from_grade,
+    is_interdistance_or_depth_band,
     parse_kp_to_m,
     parse_number,
 )
+
+
+_TURKISH_LAYER_TRANS = str.maketrans("İıŞşĞğÜüÖöÇç", "IISSGGUUOOCC")
+
+
+def _norm_layer(layer: str) -> str:
+    """Normalize CAD layer name to uppercase ASCII for resilient Turkish matching."""
+    return (layer or "").translate(_TURKISH_LAYER_TRANS).upper().strip()
+
+
+_SKIP_SURVEY_CLOUD_LAYERS = {
+    "Y_KOT_NOKTASI",
+    "NKOT",
+    "N_TAKEOMETRI",
+    "UCGEN_MODEL",
+    "EGRI_1M",
+    "EGRI_2M",
+}
+
+_EXCLUDE_ELEV_LAYER_KEYWORDS = (
+    "ARAMESAFE",
+    "ARA_MESAFE",
+    "YATAY_ARA",
+    "EGIK_ARA",
+    "EÐIK_ARA",
+    "DERINLIK",
+    "BORU_ALT_KOT",
+    "KAZI_DERINLIGI",
+)
+
+_NON_FEATURE_LAYER_KEYWORDS = (
+    "ANTET",
+    "REFERANS_DOK",
+    "LEJANT",
+    "LEJ_",
+    "KAZISINIFI",
+    "KAPAK",
+    "GECIS_HAKKI_TABLO",
+    "PAFTA_SIYAH",
+)
+
+_EXPLICIT_KP_LAYERS = {
+    "PR_ENK_KM",
+    "PRF KILOMETRE",
+    "PRF_KILOMETRE",
+    "MVS_PROFIL_KM",
+    "BKF2_GUZ_KMYAZI",
+}
+_EXPLICIT_GROUND_LAYERS = {
+    "PR_ENK_Z",
+    "PRF ARAZI KOTU",
+    "PRF_ARAZI_KOTU",
+    "ARAZI_KOT",
+    "ARAZI_KOTU",
+    "ZEMIN_KOT",
+    "ZEMIN_KOTU",
+}
+_EXPLICIT_PIPE_LAYERS = {
+    "PR_BORU_UST",
+    "PLATFORM_KOT",
+    "PRF KIRMIZI KOT",
+    "PRF_KIRMIZI_KOT",
+    "BORU_USTU",
+    "BORU_KOTU",
+    "BORU_UST_KOT",
+    "KIRMIZI_KOT",
+}
+_MIXED_PROFILE_LAYERS = {
+    "PR_YAZ",
+    "BOY_YAZI",
+    "PROFIL YAZI",
+    "PROFIL_YAZI",
+    "PRF_YAZI",
+}
+
+
+def _extract_od_from_texts(texts: list[tuple[str, float, float, str]]) -> float | None:
+    """Extract main pipeline OD (mm) from explicit mm strings or nominal inch annotations."""
+    return extract_od_mm_from_lines([t for _, _, _, t in texts])
 
 
 def find_dwg2dxf_binary() -> str | None:
@@ -182,7 +204,7 @@ def _convert_dwg_to_dxf(dwg_path: Path, tmp_dir: Path, *, minimal: bool = False)
         "text": True,
         "encoding": "utf-8",
         "errors": "replace",
-        "timeout": 180,
+        "timeout": 300,
         "cwd": str(tmp_dir),
         "env": env,
     }
@@ -197,7 +219,7 @@ def _convert_dwg_to_dxf(dwg_path: Path, tmp_dir: Path, *, minimal: bool = False)
         )
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(
-            f"DWG->DXF dönüşümü zaman aşımına uğradı ({dwg_path.name}, >180 sn)."
+            f"DWG->DXF dönüşümü zaman aşımına uğradı ({dwg_path.name}, >300 sn)."
         ) from exc
     if proc.returncode != 0 and (not out_dxf.exists() or out_dxf.stat().st_size == 0):
         raise RuntimeError(
@@ -223,16 +245,22 @@ def _extract_texts(msp) -> list[tuple[str, float, float, str]]:
     items: list[tuple[str, float, float, str]] = []
     for e in msp:
         etype = e.dxftype()
-        if etype == "TEXT":
-            txt = (e.dxf.text or "").strip()
+        if etype in ("TEXT", "MTEXT"):
+            layer = e.dxf.layer
+            if _norm_layer(layer) in _SKIP_SURVEY_CLOUD_LAYERS:
+                continue
+            if etype == "TEXT":
+                txt = (e.dxf.text or "").strip()
+            else:
+                txt = e.plain_text().strip().replace("\n", " ")
             if txt:
-                items.append((e.dxf.layer, float(e.dxf.insert.x), float(e.dxf.insert.y), txt))
-        elif etype == "MTEXT":
-            txt = e.plain_text().strip().replace("\n", " ")
-            if txt:
-                items.append((e.dxf.layer, float(e.dxf.insert.x), float(e.dxf.insert.y), txt))
+                items.append((layer, float(e.dxf.insert.x), float(e.dxf.insert.y), txt))
         elif etype == "INSERT":
+            if _norm_layer(getattr(e.dxf, "layer", "")) in _SKIP_SURVEY_CLOUD_LAYERS:
+                continue
             for att in getattr(e, "attribs", []):
+                if _norm_layer(att.dxf.layer) in _SKIP_SURVEY_CLOUD_LAYERS:
+                    continue
                 txt = (att.dxf.text or "").strip()
                 if txt:
                     items.append((att.dxf.layer, float(att.dxf.insert.x), float(att.dxf.insert.y), txt))
@@ -274,14 +302,21 @@ def _x_to_kp_mapper(kp_anchors: list[tuple[float, float]]):
     return map_x
 
 
+def _is_some_table_layer(layer: str) -> bool:
+    nl = _norm_layer(layer)
+    if nl in {"TABLO_SOME_TABLOSU", "BOY_SOME_TABLO_YAZI", "KM_TABSOM", "SOME_TABLO"}:
+        return True
+    return "SOME" in nl and ("TABLO" in nl or "TABSOM" in nl or "YAZI" in nl)
+
+
 def _extract_botas_some_table(
     texts: list[tuple[str, float, float, str]],
     filename: str,
     min_kp: float,
     max_kp: float,
 ) -> list[HorizontalCurve]:
-    """Parse TABLO_SOME_TABLOSU blocks from BOTAŞ CAD sheets into HorizontalCurve entries."""
-    some_txt = [(x, y, t) for layer, x, y, t in texts if layer.upper() == "TABLO_SOME_TABLOSU"]
+    """Parse TABLO_SOME_TABLOSU / BOY_SOME_TABLO_YAZI / KM_TABSOM blocks from BOTAŞ CAD sheets."""
+    some_txt = [(x, y, t) for layer, x, y, t in texts if _is_some_table_layer(layer)]
     if len(some_txt) < 12:
         return []
 
@@ -295,13 +330,14 @@ def _extract_botas_some_table(
     for _, items in rows:
         items.sort(key=lambda pair: pair[0])
 
-    row_keys = {"A", "R", "T", "L", "B", "TO", "TF", "Y", "X"}
+    row_keys = {"A", "R", "T", "L", "D", "B", "TO", "TF", "Y", "X"}
     curves: list[HorizontalCurve] = []
 
     idx = 0
     while idx < len(rows):
         _, header_items = rows[idx]
-        if not header_items or header_items[0][1].strip().upper() != "SOME" or len(header_items) < 2:
+        hdr_label = header_items[0][1].strip().upper() if header_items else ""
+        if hdr_label not in {"SOME", "IP"} or len(header_items) < 2:
             idx += 1
             continue
 
@@ -316,28 +352,33 @@ def _extract_botas_some_table(
 
         col_data: list[dict[str, str]] = [{} for _ in cols]
         sub_idx = idx + 1
-        while sub_idx < len(rows) and sub_idx <= idx + 10:
+        while sub_idx < len(rows) and sub_idx <= idx + 16:
             _, row_items = rows[sub_idx]
             if not row_items:
                 sub_idx += 1
                 continue
             label = row_items[0][1].strip().upper()
-            if label == "SOME":
+            if label in {"SOME", "IP"}:
                 break
             if label not in row_keys:
                 sub_idx += 1
                 continue
             for vx, vtxt in row_items[1:]:
-                assigned_k = None
-                for k, (col_x, _) in enumerate(cols):
-                    if col_x - 0.88 * dx < vx <= col_x + 0.18 * dx:
-                        assigned_k = k
-                        break
-                if assigned_k is None:
-                    assigned_k = min(
-                        range(len(cols)),
-                        key=lambda k: abs(vx - (cols[k][0] - 0.35 * dx)),
-                    )
+                # Support both centered columns (BTE_SLF_01) and right-aligned columns (00_04)
+                nearest_k = min(range(len(cols)), key=lambda k: abs(vx - cols[k][0]))
+                if abs(vx - cols[nearest_k][0]) <= 0.42 * dx:
+                    assigned_k = nearest_k
+                else:
+                    assigned_k = None
+                    for k, (col_x, _) in enumerate(cols):
+                        if col_x - 0.88 * dx < vx <= col_x + 0.18 * dx:
+                            assigned_k = k
+                            break
+                    if assigned_k is None:
+                        assigned_k = min(
+                            range(len(cols)),
+                            key=lambda k: abs(vx - (cols[k][0] - 0.35 * dx)),
+                        )
                 col_data[assigned_k][label] = vtxt.strip()
             sub_idx += 1
 
@@ -347,6 +388,13 @@ def _extract_botas_some_table(
             tf_kp = parse_kp_to_m(d.get("TF", ""))
             easting = parse_number(d.get("Y", ""))
             northing = parse_number(d.get("X", ""))
+            if (
+                easting is not None
+                and northing is not None
+                and easting > 1_500_000.0
+                and northing < 1_000_000.0
+            ):
+                easting, northing = northing, easting
             if easting is None and northing is None and to_kp is None and tf_kp is None:
                 continue
 
@@ -360,6 +408,7 @@ def _extract_botas_some_table(
                 # Start/End SOME without TO/TF
                 kp_m = min_kp if not curves else max_kp
 
+            arc_val = parse_number(d.get("L") or d.get("D") or "") or 0.0
             curves.append(
                 HorizontalCurve(
                     some_no=some_no,
@@ -369,7 +418,7 @@ def _extract_botas_some_table(
                     radius_m=parse_number(d.get("R", "")) or 0.0,
                     angle_grad=parse_number(d.get("A", "")) or 0.0,
                     tangent_m=parse_number(d.get("T", "")) or 0.0,
-                    arc_length_m=parse_number(d.get("L", "")) or 0.0,
+                    arc_length_m=arc_val,
                     bisectrix_m=parse_number(d.get("B", "")) or 0.0,
                     easting_m=easting,
                     northing_m=northing,
@@ -436,130 +485,370 @@ def _extract_plan_polyline_fallback(msp, points: list[ElevationPoint]) -> list[E
     return out
 
 
-def _parse_botas_profile_bands(
-    texts: list[tuple[str, float, float, str]],
-    msp,
-    filename: str,
-) -> ParsedSheet | None:
-    """Parse standard BOTAŞ plan-profile CAD sheets (e.g., PR_YAZ, CVRL_ETKALINLIĞI, PR_OZELGECIS_ADI)."""
-    pr_yaz = [(x, y, t) for layer, x, y, t in texts if layer.upper() == "PR_YAZ"]
-    if len(pr_yaz) < 6:
-        return None
-
-    # Group PR_YAZ items by Y band (tolerance 8 drawing units)
-    y_bands: list[tuple[float, list[tuple[float, str]]]] = []
-    for x, y, t in sorted(pr_yaz, key=lambda item: item[1]):
+def _cluster_by_y(
+    items: list[tuple[float, float, object]], tol_y: float = 8.0
+) -> list[tuple[float, list[tuple[float, float, object]]]]:
+    """Cluster (x, y, payload) tuples into horizontal Y bands."""
+    bands: list[tuple[float, list[tuple[float, float, object]]]] = []
+    for x, y, val in sorted(items, key=lambda it: it[1]):
         placed = False
-        for band_y, bucket in y_bands:
-            if abs(y - band_y) <= 8.0:
-                bucket.append((x, t))
+        for idx, (band_y, bucket) in enumerate(bands):
+            if abs(y - band_y) <= tol_y:
+                bucket.append((x, y, val))
+                # Update running mean Y to handle slight text baseline drift across long strips
+                bands[idx] = (sum(b[1] for b in bucket) / len(bucket), bucket)
                 placed = True
                 break
         if not placed:
-            y_bands.append((y, [(x, t)]))
+            bands.append((y, [(x, y, val)]))
+    return bands
 
-    kp_band: list[tuple[float, float]] = []
-    elev_bands: list[tuple[float, list[tuple[float, float]]]] = []
 
-    for band_y, bucket in y_bands:
-        if len(bucket) < 3:
-            continue
-        kp_vals = [(x, parse_kp_to_m(t)) for x, t in bucket]
-        valid_kps = [(x, k) for x, k in kp_vals if k is not None]
-        if len(valid_kps) >= max(3, int(len(bucket) * 0.6)):
-            kp_band.extend(valid_kps)
-            continue
+def _split_kp_band_into_strips(
+    band_y: float, items: list[tuple[float, float, float]]
+) -> list[tuple[float, list[tuple[float, float]]]]:
+    """Split a horizontal KP band into separate sheets when large X-gaps or KP resets occur."""
+    ordered = sorted(items, key=lambda it: it[0])
+    if len(ordered) < 2:
+        return []
+    dxs = sorted(ordered[i + 1][0] - ordered[i][0] for i in range(len(ordered) - 1) if ordered[i + 1][0] > ordered[i][0] + 1.0)
+    median_dx = dxs[len(dxs) // 2] if dxs else 40.0
+    gap_thresh = max(300.0, 8.0 * median_dx)
 
-        num_vals = [(x, parse_number(t)) for x, t in bucket]
-        valid_nums = [(x, v) for x, v in num_vals if v is not None]
-        if len(valid_nums) >= max(3, int(len(bucket) * 0.6)):
-            # Skip inter-distance bands like all ~20.00 values
-            avg_val = sum(v for _, v in valid_nums) / len(valid_nums)
-            spread = max(v for _, v in valid_nums) - min(v for _, v in valid_nums)
-            if spread > 0.5 or avg_val > 30.0:
-                elev_bands.append((band_y, valid_nums))
+    strips: list[list[tuple[float, float]]] = [[(ordered[0][0], ordered[0][2])]]
+    prev_x, _, prev_kp = ordered[0]
+    for x, _, kp in ordered[1:]:
+        if (x - prev_x) > gap_thresh or kp < prev_kp - 50.0:
+            strips.append([(x, kp)])
+        else:
+            strips[-1].append((x, kp))
+        prev_x, prev_kp = x, kp
 
-    # Fallback: check PR_ENK_KM if PR_YAZ didn't yield KP band
-    if len(kp_band) < 2:
+    return [(band_y, st) for st in strips if len(st) >= 2]
+
+
+def _dedupe_overlapping_kp_strips(
+    tagged_strips: list[tuple[bool, float, list[tuple[float, float]]]],
+    all_elev_bands: list[tuple[str, float, float, float, list[tuple[float, float]], list[float]]],
+) -> list[tuple[float, list[tuple[float, float]]]]:
+    """Deduplicate dual KP bands belonging to the same sheet (e.g., PR_YAZ + PR_ENK_KM grid ticks)."""
+    if len(tagged_strips) <= 1:
+        return [(y_kp, kps) for _, y_kp, kps in tagged_strips]
+
+    def _bounds(kps: list[tuple[float, float]]) -> tuple[float, float, float, float]:
+        xs = [x for x, _ in kps]
+        ks = [k for _, k in kps]
+        return (min(xs), max(xs), min(ks), max(ks))
+
+    def _priority(strip: tuple[bool, float, list[tuple[float, float]]]) -> tuple[int, int]:
+        is_mixed, _y_kp, kps = strip
+        sx0, sx1, _, _ = _bounds(kps)
+        has_explicit_elev = any(
+            role in {"ground", "pipe"} and bx1 >= sx0 - 50.0 and bx0 <= sx1 + 50.0
+            for role, _, bx0, bx1, _, _ in all_elev_bands
+        )
+        # Prefer explicit KP row when explicit elev layers exist, otherwise prefer PR_YAZ/mixed KP row
+        role_score = 1 if (has_explicit_elev and not is_mixed) or (not has_explicit_elev and is_mixed) else 0
+        return (role_score, len(kps))
+
+    kept: list[tuple[bool, float, list[tuple[float, float]]]] = []
+    # Process higher-priority strips first so duplicate grid KP rows are cleanly dropped
+    for cand in sorted(tagged_strips, key=_priority, reverse=True):
+        _, cy, ckps = cand
+        cx0, cx1, ck0, ck1 = _bounds(ckps)
+        is_dup = False
+        for _, ky, kkps in kept:
+            if abs(cy - ky) > 600.0:
+                continue
+            kx0, kx1, kk0, kk1 = _bounds(kkps)
+            ov_x = max(0.0, min(cx1, kx1) - max(cx0, kx0))
+            ov_k = max(0.0, min(ck1, kk1) - max(ck0, kk0))
+            min_span_x = max(1e-6, min(cx1 - cx0, kx1 - kx0))
+            min_span_k = max(1e-6, min(ck1 - ck0, kk1 - kk0))
+            if ov_x >= 0.5 * min_span_x and ov_k >= 0.5 * min_span_k:
+                is_dup = True
+                break
+        if not is_dup:
+            kept.append(cand)
+
+    return [(y_kp, kps) for _, y_kp, kps in sorted(kept, key=lambda s: _bounds(s[2])[2])]
+
+
+def _extract_strips_for_layout(
+    texts: list[tuple[str, float, float, str]], filename: str
+) -> tuple[list[ElevationPoint], list[tuple[float, float, float, object]]]:
+    """Extract profile points and strip mappers (y_kp, x_min, x_max, map_x) within one CAD layout space."""
+    explicit_kp_layers = _EXPLICIT_KP_LAYERS - {"BKF2_GUZ_KMYAZI"}
+
+    def collect_kp_strips(allowed_layers: set[str], is_mixed: bool) -> list[tuple[bool, float, list[tuple[float, float]]]]:
+        kp_raw: list[tuple[float, float, object]] = []
+        for layer, x, y, t in texts:
+            nl = _norm_layer(layer)
+            if nl not in allowed_layers:
+                continue
+            if len(KP_PATTERN.findall(t)) != 1:
+                continue
+            kp = parse_kp_to_m(t)
+            if kp is not None:
+                kp_raw.append((x, y, kp))
+        out: list[tuple[bool, float, list[tuple[float, float]]]] = []
+        for band_y, bucket in _cluster_by_y(kp_raw, tol_y=8.0):
+            if len(bucket) < 3:
+                continue
+            for sy, st in _split_kp_band_into_strips(band_y, bucket):  # type: ignore[arg-type]
+                out.append((is_mixed, sy, st))
+        return out
+
+    tagged_strips = collect_kp_strips(_MIXED_PROFILE_LAYERS, True) + collect_kp_strips(explicit_kp_layers, False)
+    if not tagged_strips:
+        # Fallback if sheet places profile KPs strictly on BKF2_GUZ_KMYAZI or explicit KP + fewer than 3 per band
+        kp_fallback: list[tuple[float, float]] = []
         for layer, x, _, t in texts:
-            if layer.upper() in {"PR_ENK_KM", "BKF2_GUZ_KMYAZI"}:
+            nl = _norm_layer(layer)
+            if nl in _EXPLICIT_KP_LAYERS and len(KP_PATTERN.findall(t)) == 1:
                 kp = parse_kp_to_m(t)
                 if kp is not None:
-                    kp_band.append((x, kp))
+                    kp_fallback.append((x, kp))
+        if len(kp_fallback) >= 2:
+            tagged_strips = [(False, 0.0, sorted(kp_fallback, key=lambda p: p[0]))]
 
-    if len(kp_band) < 2 or not elev_bands:
-        return None
+    if not tagged_strips:
+        return ([], [])
 
-    # Sort elevation bands by average elevation or Y:
-    # Ground band is slightly higher elevation than pipe band (buried pipe),
-    # and in BOTAŞ profile table: lower Y band = pipe elevation, upper Y band = ground elevation.
-    elev_bands.sort(key=lambda item: item[0])  # lowest Y first
-    if len(elev_bands) >= 2:
-        pipe_band = dict((round(x, 1), v) for x, v in elev_bands[0][1])
-        ground_band = dict((round(x, 1), v) for x, v in elev_bands[-1][1])
-    else:
-        pipe_band = {}
-        ground_band = dict((round(x, 1), v) for x, v in elev_bands[0][1])
+    # Collect numeric elevation candidates grouped by (role, band_y)
+    # role: "ground" | "pipe" | "mixed"
+    role_raw: dict[str, list[tuple[float, float, object]]] = {"ground": [], "pipe": [], "mixed": []}
+    for layer, x, y, t in texts:
+        nl = _norm_layer(layer)
+        if any(kw in nl for kw in _EXCLUDE_ELEV_LAYER_KEYWORDS):
+            continue
+        if nl in _EXPLICIT_GROUND_LAYERS:
+            role = "ground"
+        elif nl in _EXPLICIT_PIPE_LAYERS:
+            role = "pipe"
+        elif nl in _MIXED_PROFILE_LAYERS:
+            role = "mixed"
+        else:
+            continue
+        if "+" in t or KP_PATTERN.search(t):
+            continue
+        val = parse_number(t)
+        if val is not None and -150.0 <= val <= 4200.0:
+            role_raw[role].append((x, y, val))
 
-    kp_by_x = {round(x, 1): kp for x, kp in kp_band}
-    all_xs = sorted(set(kp_by_x.keys()) & (set(ground_band.keys()) | set(pipe_band.keys())))
-    if len(all_xs) < 2:
-        # Try matching within x tolerance of 3.0 units
-        points: list[ElevationPoint] = []
-        for x_k, kp in sorted(kp_band):
-            g_match = min(ground_band.items(), key=lambda kv: abs(kv[0] - x_k), default=(None, None))
-            p_match = min(pipe_band.items(), key=lambda kv: abs(kv[0] - x_k), default=(None, None))
-            g_val = g_match[1] if g_match[0] is not None and abs(g_match[0] - x_k) <= 4.0 else None
-            p_val = p_match[1] if p_match[0] is not None and abs(p_match[0] - x_k) <= 4.0 else None
-            if g_val is not None or p_val is not None:
-                points.append(
-                    ElevationPoint(
-                        kp_m=round(kp, 3),
-                        ground_elev_m=round(g_val if g_val is not None else p_val, 3),
-                        pipe_elev_m=round(p_val, 3) if p_val is not None else None,
-                        source_file=filename,
-                        confidence=0.98,
-                    )
+    # Build elevation band records: (role, band_y, x_min, x_max, [(x, val), ...], vals)
+    all_elev_bands: list[tuple[str, float, float, float, list[tuple[float, float]], list[float]]] = []
+    for role, items in role_raw.items():
+        for band_y, bucket in _cluster_by_y(items, tol_y=8.0):
+            if len(bucket) < 2:
+                continue
+            pts_xy = [(x, float(v)) for x, _, v in bucket]  # type: ignore[arg-type]
+            vals = [v for _, v in pts_xy]
+            if is_interdistance_or_depth_band(vals):
+                continue
+            xs = [x for x, _ in pts_xy]
+            all_elev_bands.append((role, band_y, min(xs), max(xs), pts_xy, vals))
+
+    if not all_elev_bands:
+        return ([], [])
+
+    strips = _dedupe_overlapping_kp_strips(tagged_strips, all_elev_bands)
+
+    # Assign each elevation band exclusively to the closest X-overlapping KP strip
+    strip_elevs: list[list[tuple[str, float, list[tuple[float, float]], list[float]]]] = [[] for _ in strips]
+    strip_bounds = [
+        (y_kp, min(x for x, _ in kps), max(x for x, _ in kps))
+        for y_kp, kps in strips
+    ]
+    use_y_dist = len(strips) > 1 or any(y_kp != 0.0 for y_kp, _ in strips)
+
+    for role, band_y, bx0, bx1, pts_xy, vals in all_elev_bands:
+        best_s = None
+        best_dist = float("inf")
+        for s_idx, (y_kp, sx0, sx1) in enumerate(strip_bounds):
+            if role == "mixed" and use_y_dist and abs(band_y - y_kp) <= 4.0:
+                continue
+            if bx1 < sx0 - 50.0 or bx0 > sx1 + 50.0:
+                continue
+            dy = abs(band_y - y_kp) if use_y_dist else 0.0
+            if use_y_dist and dy > 1500.0:
+                continue
+            if dy < best_dist:
+                best_dist = dy
+                best_s = s_idx
+        if best_s is not None:
+            strip_elevs[best_s].append((role, band_y, pts_xy, vals))
+
+    all_points: list[ElevationPoint] = []
+    strip_mappers: list[tuple[float, float, float, object]] = []
+
+    for s_idx, (y_kp, kp_band) in enumerate(strips):
+        kp_sorted = sorted(kp_band, key=lambda p: p[0])
+        xs_kp = [x for x, _ in kp_sorted]
+        dxs = sorted(xs_kp[i + 1] - xs_kp[i] for i in range(len(xs_kp) - 1) if xs_kp[i + 1] > xs_kp[i] + 0.5)
+        median_dx = dxs[len(dxs) // 2] if dxs else 40.0
+        tol_x = max(4.0, min(40.0, median_dx * 0.45))
+
+        cand_bands = strip_elevs[s_idx]
+        if not cand_bands:
+            continue
+
+        # Exclude shallow depth/interdistance bands (< 35 m) when strip clearly has terrain > 40 m
+        has_elevated = any(sorted(vals)[len(vals) // 2] > 40.0 for _, _, _, vals in cand_bands)
+        if has_elevated:
+            cand_bands = [
+                b for b in cand_bands if not (min(b[3]) >= 0.0 and max(b[3]) <= 35.0)
+            ]
+        if not cand_bands:
+            continue
+
+        ground_cands = [b for b in cand_bands if b[0] == "ground"]
+        pipe_cands = [b for b in cand_bands if b[0] == "pipe"]
+        mixed_cands = [b for b in cand_bands if b[0] == "mixed"]
+
+        ground_pts: list[tuple[float, float]] = []
+        pipe_pts: list[tuple[float, float]] = []
+
+        if ground_cands or pipe_cands:
+            if ground_cands:
+                ground_pts = max(ground_cands, key=lambda b: len(b[2]))[2]
+            if pipe_cands:
+                pipe_pts = max(pipe_cands, key=lambda b: len(b[2]))[2]
+        elif mixed_cands:
+            # Score bands by how many KP stations they match within tol_x
+            scored_mixed: list[tuple[int, float, list[tuple[float, float]]]] = []
+            for _, _, pts_xy, vals in mixed_cands:
+                matched_cnt = sum(
+                    1 for xk, _ in kp_sorted if any(abs(xe - xk) <= tol_x for xe, _ in pts_xy)
                 )
-    else:
-        points = []
-        for xr in all_xs:
-            g_val = ground_band.get(xr)
-            p_val = pipe_band.get(xr)
+                if matched_cnt >= 2:
+                    avg_v = sum(vals) / len(vals)
+                    scored_mixed.append((matched_cnt, avg_v, pts_xy))
+            if not scored_mixed:
+                continue
+            scored_mixed.sort(key=lambda it: it[1])
+            if len(scored_mixed) >= 2:
+                # Pick highest-matched pair whose averages stay within buried-pipe cover difference (~25 m)
+                best_pair = None
+                for i in range(len(scored_mixed)):
+                    for j in range(i + 1, len(scored_mixed)):
+                        low_b, high_b = scored_mixed[i], scored_mixed[j]
+                        if abs(high_b[1] - low_b[1]) <= 25.0:
+                            score = (high_b[0] + low_b[0], -abs(high_b[1] - low_b[1]))
+                            if best_pair is None or score > best_pair[0]:
+                                best_pair = (score, high_b[2], low_b[2])
+                if best_pair is not None:
+                    ground_pts = best_pair[1]
+                    pipe_pts = best_pair[2]
+                else:
+                    ground_pts = max(scored_mixed, key=lambda it: (it[0], it[1]))[2]
+            else:
+                ground_pts = scored_mixed[0][2]
+
+        if not ground_pts and not pipe_pts:
+            continue
+
+        def match_val(pts_list: list[tuple[float, float]], target_x: float) -> float | None:
+            if not pts_list:
+                return None
+            best = min(pts_list, key=lambda kv: abs(kv[0] - target_x))
+            return best[1] if abs(best[0] - target_x) <= tol_x else None
+
+        strip_pts: list[ElevationPoint] = []
+        for xk, kp_val in kp_sorted:
+            g_val = match_val(ground_pts, xk)
+            p_val = match_val(pipe_pts, xk)
             if g_val is None and p_val is None:
                 continue
-            points.append(
+            strip_pts.append(
                 ElevationPoint(
-                    kp_m=round(kp_by_x[xr], 3),
+                    kp_m=round(kp_val, 3),
                     ground_elev_m=round(g_val if g_val is not None else p_val, 3),
                     pipe_elev_m=round(p_val, 3) if p_val is not None else None,
                     source_file=filename,
                     confidence=0.98,
                 )
             )
+        if len(strip_pts) >= 2:
+            all_points.extend(strip_pts)
+            strip_mappers.append((y_kp, xs_kp[0], xs_kp[-1], _x_to_kp_mapper(kp_sorted)))
+
+    return (all_points, strip_mappers)
+
+
+def _map_x_across_strips(
+    x: float,
+    y: float,
+    layout_mappers: list[tuple[float, float, float, object]],
+    global_min_kp: float,
+    global_max_kp: float,
+) -> float:
+    """Map an annotation (x, y) to KP using the nearest strip mapper within that layout space."""
+    if len(layout_mappers) == 1:
+        kp = layout_mappers[0][3](x)  # type: ignore[operator]
+        return max(global_min_kp, min(global_max_kp, kp))
+
+    def strip_dist(m: tuple[float, float, float, object]) -> tuple[float, float]:
+        y_kp, x0, x1, _ = m
+        dx_out = 0.0 if x0 - 60.0 <= x <= x1 + 60.0 else min(abs(x - x0), abs(x - x1))
+        return (dx_out, abs(y - y_kp))
+
+    best = min(layout_mappers, key=strip_dist)
+    kp = best[3](x)  # type: ignore[operator]
+    return max(global_min_kp, min(global_max_kp, kp))
+
+
+def _parse_botas_profile_bands(
+    layout_spaces: list[tuple[str, object, list[tuple[str, float, float, str]]]],
+    msp,
+    filename: str,
+) -> ParsedSheet | None:
+    """Parse standard & multi-template BOTAŞ plan-profile CAD sheets across ModelSpace & PaperSpace."""
+    all_points: list[ElevationPoint] = []
+    space_mappers: list[tuple[list[tuple[str, float, float, str]], list[tuple[float, float, float, object]]]] = []
+    all_texts: list[tuple[str, float, float, str]] = []
+
+    for _space_name, _layout_obj, space_texts in layout_spaces:
+        all_texts.extend(space_texts)
+        pts, mappers = _extract_strips_for_layout(space_texts, filename)
+        if pts and mappers:
+            all_points.extend(pts)
+            space_mappers.append((space_texts, mappers))
+
+    if len(all_points) < 2:
+        return None
+
+    # Deduplicate overlapping points within 0.5 m, preferring points that also carry pipe_elev_m
+    all_points.sort(key=lambda p: (p.kp_m, -(1 if p.pipe_elev_m is not None else 0), -p.confidence))
+    points: list[ElevationPoint] = []
+    for pt in all_points:
+        if not points or abs(pt.kp_m - points[-1].kp_m) > 0.5:
+            points.append(pt)
+        elif points[-1].pipe_elev_m is None and pt.pipe_elev_m is not None:
+            points[-1] = pt
 
     if len(points) < 2:
         return None
 
-    points.sort(key=lambda p: p.kp_m)
     min_kp = points[0].kp_m
     max_kp = points[-1].kp_m
-    map_x = _x_to_kp_mapper(kp_band)
 
-    # Extract Wall Thickness segments from CVRL_ETKALINLIĞI or similar layer
-    wt_texts = []
-    for layer, x, _, t in texts:
-        if "ETKALIN" in layer.upper() or "WALL" in layer.upper() or "WT" == layer.upper():
-            m = WT_PATTERN.search(t)
-            if m:
-                val = parse_number(m.group(1))
-                if val and 2.0 <= val <= 60.0:
-                    wt_texts.append((x, val))
+    # Extract Wall Thickness segments from CVRL_ETKALINLIĞI, BOY_ET_KALINLIGI, etc.
+    wt_points_raw: list[tuple[float, float]] = []
+    for space_texts, mappers in space_mappers:
+        for layer, x, y, t in space_texts:
+            nl = _norm_layer(layer)
+            if "ETKALIN" in nl or "ET_KALIN" in nl or "ET KALIN" in nl or "WALL" in nl or nl == "WT":
+                m = WT_PATTERN.search(t)
+                if m:
+                    val = parse_number(m.group(1))
+                    if val and 2.0 <= val <= 60.0:
+                        kp_w = _map_x_across_strips(x, y, mappers, min_kp, max_kp)
+                        wt_points_raw.append((kp_w, val))
+
     wt_segments: list[WallThicknessSegment] = []
-    if wt_texts:
-        # Sort by X and merge contiguous identical WT values; use midpoints as transition KPs
-        wt_points = sorted((map_x(x), wt) for x, wt in wt_texts)
-        wt_points = [(max(min_kp, min(max_kp, kp)), wt) for kp, wt in wt_points]
+    if wt_points_raw and max_kp > min_kp:
+        wt_points = sorted(wt_points_raw, key=lambda item: item[0])
         collapsed: list[tuple[float, float]] = []
         for kp, wt in wt_points:
             if not collapsed or abs(collapsed[-1][1] - wt) > 0.05:
@@ -591,53 +880,68 @@ def _parse_botas_profile_bands(
                         )
                     )
 
-    # Extract special features & water sources
+    # Extract special features & water sources (excluding legend / cover / antet layers)
     features: list[SpecialFeature] = []
     water_sources: list[WaterSourcePoint] = []
     seen_feat: set[tuple[int, str]] = set()
+    class_zones: list[LocationClassZone] = []
 
-    for layer, x, _, t in texts:
-        up_layer = layer.upper()
-        if up_layer in {"TABLO_ANTET", "TABLO_REFERANS_DOK", "TABLO_LEJANT", "TABLO_KAZISINIFI"}:
-            continue
-        cls_info = classify_feature_text(t)
-        if cls_info is None:
-            continue
-        ftype, force_split, forbid_header = cls_info
-        kp_m = round(max(min_kp, min(max_kp, map_x(x))), 1)
-        key = (int(kp_m // 20), ftype)
-        if key in seen_feat:
-            continue
-        seen_feat.add(key)
-        half_w = 15.0 if ftype not in {"pig_station", "valve_station"} else 0.0
-        features.append(
-            SpecialFeature(
-                kp_start_m=round(max(min_kp, kp_m - half_w), 1),
-                kp_end_m=round(min(max_kp, kp_m + half_w), 1),
-                feature_type=ftype,
-                name=t.replace("_", " ").strip()[:60],
-                force_split=force_split,
-                forbid_header=forbid_header,
-                confidence=0.85,
-            )
-        )
-        if ftype == "wet_stream":
-            water_sources.append(
-                WaterSourcePoint(
-                    kp_m=kp_m,
-                    name=f"{t.replace('_', ' ').strip()[:40]} (Su Kaynağı Adayı)",
-                    has_road_access=True,
-                )
-            )
+    for space_texts, mappers in space_mappers:
+        for layer, x, y, t in space_texts:
+            nl = _norm_layer(layer)
+            if any(kw in nl for kw in _NON_FEATURE_LAYER_KEYWORDS):
+                continue
+            cls_info = classify_feature_text(t)
+            if cls_info is not None:
+                ftype, force_split, forbid_header = cls_info
+                kp_m = round(_map_x_across_strips(x, y, mappers, min_kp, max_kp), 1)
+                key = (int(kp_m // 20), ftype)
+                if key not in seen_feat:
+                    seen_feat.add(key)
+                    half_w = 15.0 if ftype not in {"pig_station", "valve_station"} else 0.0
+                    features.append(
+                        SpecialFeature(
+                            kp_start_m=round(max(min_kp, kp_m - half_w), 1),
+                            kp_end_m=round(min(max_kp, kp_m + half_w), 1),
+                            feature_type=ftype,
+                            name=t.replace("_", " ").strip()[:60],
+                            force_split=force_split,
+                            forbid_header=forbid_header,
+                            confidence=0.85,
+                        )
+                    )
+                    if ftype == "wet_stream":
+                        water_sources.append(
+                            WaterSourcePoint(
+                                kp_m=kp_m,
+                                name=f"{t.replace('_', ' ').strip()[:40]} (Su Kaynağı Adayı)",
+                                has_road_access=True,
+                            )
+                        )
+            if ("SINIF" in nl or "CLASS" in t.upper()) and "TABLO" not in nl:
+                m_cls = CLASS_PATTERN.search(t)
+                if m_cls:
+                    cls_num = int(m_cls.group(1))
+                    kp_c = _map_x_across_strips(x, y, mappers, min_kp, max_kp)
+                    s_c = round(max(min_kp, kp_c - 100.0), 1)
+                    e_c = round(min(max_kp, kp_c + 100.0), 1)
+                    if e_c >= s_c:
+                        class_zones.append(
+                            LocationClassZone(
+                                start_kp_m=s_c,
+                                end_kp_m=e_c,
+                                location_class=cls_num,
+                                confidence=0.75,
+                            )
+                        )
 
-    # Extract metadata (OD, SMYS, Grade, Class, Design Pressure) if present in annotations
-    od_mm = _extract_od_from_texts(texts)
+    # Extract metadata (OD, SMYS, Grade, Design Pressure) across all Model + PaperSpace texts
+    od_mm = _extract_od_from_texts(all_texts)
     smys_mpa = None
     grade = None
     design_p = None
-    class_zones: list[LocationClassZone] = []
 
-    for layer, x, _, t in texts:
+    for _, _, _, t in all_texts:
         if smys_mpa is None:
             m = SMYS_PATTERN.search(t)
             if m:
@@ -650,19 +954,9 @@ def _parse_botas_profile_bands(
             m = DESIGN_P_PATTERN.search(t)
             if m:
                 design_p = parse_number(m.group(1))
-        if "SINIF" in layer.upper() or "CLASS" in t.upper():
-            m = CLASS_PATTERN.search(t)
-            if m and "TABLO" not in layer.upper():
-                cls_num = int(m.group(1))
-                kp_m = max(min_kp, min(max_kp, map_x(x)))
-                class_zones.append(
-                    LocationClassZone(
-                        start_kp_m=round(max(min_kp, kp_m - 100.0), 1),
-                        end_kp_m=round(min(max_kp, kp_m + 100.0), 1),
-                        location_class=cls_num,
-                        confidence=0.75,
-                    )
-                )
+
+    if smys_mpa is None and grade is not None:
+        smys_mpa = infer_smys_from_grade(grade)
 
     warnings: list[str] = []
     if od_mm is None:
@@ -670,7 +964,7 @@ def _parse_botas_profile_bands(
     if smys_mpa is None:
         warnings.append(f"{filename}: SMYS değeri CAD paftasında bulunamadı; malzeme sınıfını doğrulayın.")
 
-    horizontal_curves = _extract_botas_some_table(texts, filename, min_kp, max_kp)
+    horizontal_curves = _extract_botas_some_table(all_texts, filename, min_kp, max_kp)
     if not horizontal_curves:
         points = _extract_plan_polyline_fallback(msp, points)
 
@@ -693,25 +987,40 @@ def _parse_botas_profile_bands(
     )
 
 
-def _parse_generic_dxf(texts: list[tuple[str, float, float, str]], msp, filename: str) -> ParsedSheet:
+def _parse_generic_dxf(
+    all_texts: list[tuple[str, float, float, str]], msp, filename: str
+) -> ParsedSheet:
     """Fallback generic CAD parser for arbitrary DXF plan-profile drawings."""
     kp_anchors: list[tuple[float, float]] = []
-    for _, x, _, t in texts:
+    for layer, x, _, t in all_texts:
+        nl = _norm_layer(layer)
+        if any(kw in nl for kw in ("KAPAK", "ANTET", "LEJANT")):
+            continue
+        if len(KP_PATTERN.findall(t)) != 1:
+            continue
         kp = parse_kp_to_m(t)
         if kp is not None:
             kp_anchors.append((x, kp))
 
-    # Check longest LWPOLYLINE / POLYLINE for profile curve
+    # Select longest LWPOLYLINE / POLYLINE whose Y bounds fit realistic elevations (-200..4500 m)
     best_poly: list[tuple[float, float]] = []
+    skipped_utm_poly = False
     for e in msp:
-        if e.dxftype() == "LWPOLYLINE":
+        etype = e.dxftype()
+        if etype == "LWPOLYLINE":
             pts = [(float(p[0]), float(p[1])) for p in e.get_points("xy")]
-            if len(pts) > len(best_poly):
-                best_poly = pts
-        elif e.dxftype() == "POLYLINE":
+        elif etype == "POLYLINE":
             pts = [(float(v.dxf.location.x), float(v.dxf.location.y)) for v in e.vertices]
-            if len(pts) > len(best_poly):
-                best_poly = pts
+        else:
+            continue
+        if len(pts) < 2:
+            continue
+        ys = [pt[1] for pt in pts]
+        if min(ys) < -200.0 or max(ys) > 4500.0:
+            skipped_utm_poly = True
+            continue
+        if len(pts) > len(best_poly):
+            best_poly = pts
 
     points: list[ElevationPoint] = []
     warnings: list[str] = []
@@ -741,29 +1050,71 @@ def _parse_generic_dxf(texts: list[tuple[str, float, float, str]], msp, filename
                     )
                 )
             warnings.append(f"{filename}: KP etiketleri bulunamadı; DXF X koordinatı metre kabul edildi.")
+        points.sort(key=lambda p: p.kp_m)
+    elif skipped_utm_poly:
+        warnings.append(
+            f"{filename}: Dosyada okunabilir boykesit kot şeridi bulunamadı (yalnızca plan/UTM koordinatları veya şablon içeriyor olabilir)."
+        )
     else:
         warnings.append(f"{filename}: Profil polyline veya kot bandı tespit edilemedi.")
 
     features: list[SpecialFeature] = []
     wt_segments: list[WallThicknessSegment] = []
+    od_mm = _extract_od_from_texts(all_texts)
+    smys_mpa = None
+    grade = None
+    design_p = None
+    for _, _, _, t in all_texts:
+        if smys_mpa is None:
+            m = SMYS_PATTERN.search(t)
+            if m:
+                smys_mpa = parse_number(m.group(1))
+        if grade is None:
+            m = GRADE_PATTERN.search(t)
+            if m:
+                grade = m.group(1).upper()
+        if design_p is None:
+            m = DESIGN_P_PATTERN.search(t)
+            if m:
+                design_p = parse_number(m.group(1))
+    if smys_mpa is None and grade is not None:
+        smys_mpa = infer_smys_from_grade(grade)
+
     if points:
         min_kp, max_kp = points[0].kp_m, points[-1].kp_m
         map_x = _x_to_kp_mapper(kp_anchors) if len(kp_anchors) >= 2 else (lambda x: x)
-        for _, x, _, t in texts:
-            if not wt_segments:
-                m = WT_PATTERN.search(t)
-                if m:
-                    val = parse_number(m.group(1))
-                    if val and 2.0 <= val <= 60.0:
-                        wt_segments.append(
-                            WallThicknessSegment(
-                                start_kp_m=min_kp,
-                                end_kp_m=max_kp,
-                                wall_thickness_mm=val,
-                                confidence=0.7,
-                            )
-                        )
-                        continue
+        if max_kp > min_kp:
+            # Prefer explicitly labeled WT ("et kalınlığı = 8.7 mm") before bare "<n> mm"
+            wt_val = None
+            for _, _, _, t in all_texts:
+                m_lbl = LABELED_WT_PATTERN.search(t)
+                if m_lbl:
+                    cand = parse_number(m_lbl.group(1))
+                    if cand and 2.0 <= cand <= 60.0:
+                        wt_val = cand
+                        break
+            if wt_val is None:
+                for _, _, _, t in all_texts:
+                    m_wt = WT_PATTERN.search(t)
+                    if m_wt:
+                        cand = parse_number(m_wt.group(1))
+                        if cand and 2.0 <= cand <= 60.0:
+                            wt_val = cand
+                            break
+            if wt_val is not None:
+                wt_segments.append(
+                    WallThicknessSegment(
+                        start_kp_m=min_kp,
+                        end_kp_m=max_kp,
+                        wall_thickness_mm=wt_val,
+                        confidence=0.7,
+                    )
+                )
+
+        for layer, x, _, t in all_texts:
+            nl = _norm_layer(layer)
+            if any(kw in nl for kw in _NON_FEATURE_LAYER_KEYWORDS):
+                continue
             cls_info = classify_feature_text(t)
             if cls_info:
                 ftype, force_split, forbid_header = cls_info
@@ -787,6 +1138,10 @@ def _parse_generic_dxf(texts: list[tuple[str, float, float, str]], msp, filename
         points=points,
         wt_segments=wt_segments,
         features=features,
+        od_mm=od_mm,
+        smys_mpa=smys_mpa,
+        material_grade=grade,
+        design_pressure_bar=design_p,
         confidence=0.72 if points else 0.2,
         warnings=warnings,
     )
@@ -819,10 +1174,18 @@ def parse_cad_file(file_path: str | Path, original_name: str | None = None) -> P
         raise ValueError(f"CAD dosyası okunamadı ({filename}): {exc}") from exc
 
     msp = doc.modelspace()
-    texts = _extract_texts(msp)
+    layout_spaces: list[tuple[str, object, list[tuple[str, float, float, str]]]] = [
+        ("Model", msp, _extract_texts(msp))
+    ]
+    for layout in doc.layouts:
+        if layout.name.lower() != "model":
+            lt = _extract_texts(layout)
+            if lt:
+                layout_spaces.append((layout.name, layout, lt))
 
-    botas_sheet = _parse_botas_profile_bands(texts, msp, filename)
+    botas_sheet = _parse_botas_profile_bands(layout_spaces, msp, filename)
     if botas_sheet is not None:
         return botas_sheet
 
-    return _parse_generic_dxf(texts, msp, filename)
+    all_texts = [item for _, _, items in layout_spaces for item in items]
+    return _parse_generic_dxf(all_texts, msp, filename)

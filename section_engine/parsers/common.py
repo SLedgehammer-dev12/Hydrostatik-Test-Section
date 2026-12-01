@@ -19,15 +19,157 @@ WT_PATTERN = re.compile(
     r"(?i)(?:wt|w\.t\.|s\.t\.|et\s*kal[ıi]nl[ıi][ğg][ıi]|wall\s*thickness)?\s*[:=]?\s*(?<![\d.,])(\d{1,2}(?:[.,]\d{1,2})?)\s*mm\b"
 )
 LABELED_WT_PATTERN = re.compile(
-    r"(?i)(?:wt|w\.t\.|s\.t\.|et\s*kal[ıi]nl[ıi][ğg][ıi]|kal[ıi]nl[ıi][ğg][ıi]|wall\s*thickness)\s*[:=]?\s*(?<![\d.,])(\d{1,2}(?:[.,]\d{1,2})?)\s*mm\b"
+    r"(?i)(?:wt|w\.t\.|s\.t\.|et\s*kal[ıi]nl[ıi][ğg\u00b7]?[ıi]|kal[ıi]nl[ıi][ğg\u00b7]?[ıi]|wall\s*thickness)\s*[:=]?\s*(?<![\d.,])(\d{1,2}(?:[.,]\d{1,2})?)\s*mm\b"
 )
 OD_PATTERN = re.compile(
     r"(?i)(?:od|d[ıi][şs]\s*[çc]ap|pipe\s*diameter|dp(?:\s*\([^)]+\))?)\s*[:=]?\s*(?:\d+\s*[\"”]\s*\()?\s*(\d{2,4}(?:[.,]\d{1,2})?)\s*mm"
 )
 SMYS_PATTERN = re.compile(r"(?i)smys\s*[:=]?\s*(\d{3}(?:[.,]\d+)?)\s*mpa")
-GRADE_PATTERN = re.compile(r"(?i)(API\s*5L\s*(?:PSL\s*[12]\s*)?X\d{2}|X\d{2})")
+GRADE_PATTERN = re.compile(
+    r"(?i)\b("
+    r"API\s*5L\s*(?:PSL\s*[12]\s*)?(?:GR\.?\s*B|GRADE\s*B|B(?=\b)|L\d{3}[A-Z]?|X\d{2}[A-Z]?)"
+    r"|API\s+X\d{2}[A-Z]?"
+    r"|X(?:42|46|52|56|60|65|70|80)[A-Z]?"
+    r"|L(?:245|290|320|360|390|415|450|485|555)[A-Z]?"
+    r")\b"
+)
 DESIGN_P_PATTERN = re.compile(r"(?i)(?:dizayn|design|işletme|operating)\s*(?:bas[ıi]nc[ıi]|pressure|p)\s*[:=]?\s*(\d{1,3}(?:[.,]\d+)?)\s*bar")
 CLASS_PATTERN = re.compile(r"(?i)class\s*([1-4])(?:\s*[&,/]\s*([1-4]))?")
+
+INCH_TO_MM: dict[int, float] = {
+    4: 114.3,
+    6: 168.3,
+    8: 219.1,
+    10: 273.1,
+    12: 323.9,
+    14: 355.6,
+    16: 406.4,
+    18: 457.2,
+    20: 508.0,
+    22: 558.8,
+    24: 609.6,
+    26: 660.4,
+    28: 711.2,
+    30: 762.0,
+    32: 812.8,
+    34: 863.6,
+    36: 914.4,
+    38: 965.2,
+    40: 1016.0,
+    42: 1066.8,
+    44: 1117.6,
+    46: 1168.4,
+    48: 1219.2,
+    52: 1320.8,
+    56: 1422.4,
+}
+
+API_5L_GRADE_SMYS_MPA: dict[str, float] = {
+    "B": 245.0,
+    "L245": 245.0,
+    "X42": 290.0,
+    "L290": 290.0,
+    "X46": 320.0,
+    "L320": 320.0,
+    "X52": 360.0,
+    "L360": 360.0,
+    "X56": 390.0,
+    "L390": 390.0,
+    "X60": 415.0,
+    "L415": 415.0,
+    "X65": 450.0,
+    "L450": 450.0,
+    "X70": 485.0,
+    "L485": 485.0,
+    "X80": 555.0,
+    "L555": 555.0,
+}
+
+_OD_INCH_SYMBOL_RE = re.compile(r'(?i)(?:Ø|∅)\s*(\d{1,2})\s*(?:"|”|\'\'|″|inch\b|inç\b)')
+_OD_CAP_INCH_RE = re.compile(
+    r'(?i)(?:d[ıi][şs]\s*[çc]ap|boru\s*[çc]ap[ıi]|[çc]ap|cap|od)\s*[:=]?\s*(\d{1,2})\s*(?:"|”|\'\'|″|inch\b|inç\b)'
+)
+_OD_PIPELINE_INCH_RE = re.compile(
+    r'(?i)(\d{1,2})\s*(?:"|”|\'\'|″|inch\b|inç\b)\s*(?:gas\s+pipeline|pipeline|do[ğg]al\s*gaz|boru\s*hatt[ıi]|dgbh|api\s*5l|api\s*x)'
+)
+
+
+def infer_smys_from_grade(grade: str | None) -> float | None:
+    """Map API 5L / ISO 3183 steel grade strings (e.g. 'API 5L X46', 'API X65M', 'Gr.B') to SMYS (MPa)."""
+    if not grade:
+        return None
+    up = grade.upper()
+    m_xl = re.search(r"\b([XL]\d{2,3})[A-Z]?\b", up)
+    if m_xl:
+        return API_5L_GRADE_SMYS_MPA.get(m_xl.group(1))
+    if re.search(r"\b(?:GR\.?\s*B|GRADE\s*B|PSL\s*[12]\s*B|5L\s*B)\b", up) or up.strip() == "B":
+        return API_5L_GRADE_SMYS_MPA["B"]
+    return None
+
+
+def extract_od_mm_from_lines(lines: list[str]) -> float | None:
+    """Extract main pipeline OD (mm) from explicit mm strings or nominal inch annotations across text lines."""
+    for t in lines:
+        m = OD_PATTERN.search(t)
+        if m:
+            val = parse_number(m.group(1))
+            if val and 50.0 <= val <= 2000.0:
+                return val
+
+    sym_hits: list[int] = []
+    cap_hits: list[int] = []
+    pipe_hits: list[int] = []
+    for t in lines:
+        up = t.upper()
+        if "ÖLÇÜLERİ" in up or "OLCULERI" in up or "<" in t or ">" in t:
+            continue
+        for m in _OD_INCH_SYMBOL_RE.finditer(t):
+            inch_val = int(m.group(1))
+            if 4 <= inch_val <= 60:
+                sym_hits.append(inch_val)
+        for m in _OD_CAP_INCH_RE.finditer(t):
+            inch_val = int(m.group(1))
+            if 4 <= inch_val <= 60:
+                cap_hits.append(inch_val)
+        for m in _OD_PIPELINE_INCH_RE.finditer(t):
+            inch_val = int(m.group(1))
+            if 4 <= inch_val <= 60:
+                pipe_hits.append(inch_val)
+
+    chosen_inch = (
+        (max(sym_hits) if sym_hits else None)
+        or (max(cap_hits) if cap_hits else None)
+        or (max(pipe_hits) if pipe_hits else None)
+    )
+    if chosen_inch is not None:
+        return INCH_TO_MM.get(chosen_inch, round(chosen_inch * 25.4, 1))
+    return None
+
+
+def extract_od_mm_from_text(text: str) -> float | None:
+    """Extract main pipeline OD (mm) from a multi-line text block."""
+    if not text:
+        return None
+    return extract_od_mm_from_lines(text.splitlines())
+
+
+def is_interdistance_or_depth_band(vals: list[float]) -> bool:
+    """Detect constant spacing (~20 m) or shallow trench depth bands so they are never mistaken for elevations."""
+    if not vals:
+        return True
+    svals = sorted(vals)
+    n = len(svals)
+    median_v = svals[n // 2]
+    p15 = svals[int(0.15 * (n - 1))]
+    p85 = svals[int(0.85 * (n - 1))]
+    spread = svals[-1] - svals[0]
+    if median_v < 30.0 and spread <= 0.5:
+        return True
+    if n >= 6 and (p85 - p15) <= 0.6 and 0.0 <= svals[0] and median_v <= 105.0:
+        return True
+    if n >= 10 and svals[0] >= 18.0 and p15 >= 19.5 and median_v <= 22.0 and svals[-1] <= 26.0 and (p85 - p15) <= 2.5:
+        return True
+    return False
 
 
 def parse_number(raw: str) -> float | None:

@@ -26,7 +26,9 @@ from .common import (
     OcrToken,
     ParsedSheet,
     classify_feature_text,
+    extract_od_mm_from_text,
     extract_profile_from_tokens,
+    infer_smys_from_grade,
     parse_kp_to_m,
     parse_number,
 )
@@ -396,9 +398,11 @@ def parse_image_file(file_path: str | Path, original_name: str | None = None) ->
             f"{filename}: OCR ortalama güven skoru düşük (%{mean_conf * 100:.0f}); KP-kot değerlerini kontrol edin."
         )
 
-    od_mm = parse_number(m.group(1)) if (m := OD_PATTERN.search(ocr_text)) else None
+    od_mm = extract_od_mm_from_text(ocr_text)
     smys_mpa = parse_number(m.group(1)) if (m := SMYS_PATTERN.search(ocr_text)) else None
     grade = m.group(1).upper() if (m := GRADE_PATTERN.search(ocr_text)) else None
+    if smys_mpa is None and grade is not None:
+        smys_mpa = infer_smys_from_grade(grade)
     design_p = parse_number(m.group(1)) if (m := DESIGN_P_PATTERN.search(ocr_text)) else None
 
     wt_segments: list[WallThicknessSegment] = []

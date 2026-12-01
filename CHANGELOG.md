@@ -2,6 +2,14 @@
 
 Bu projedeki önemli değişiklikler [Semantic Versioning](https://semver.org/lang/tr/) kurallarına göre aşağıda belgelenir.
 
+## [1.2.2] - 2026-12-01
+
+### Düzeltildi ve İyileştirildi
+- **API 5L Çelik Sınıfından Otomatik SMYS ve İnç Dış Çap Çıkarımı:** `Gr.B`/`L245` (`245 MPa`) ile `X42`–`X80` (`290`–`555 MPa`) sınıfları otomatik `SMYS` değerine eşlendi (`X42`/`X46` boruların varsayılan `415 MPa` ile yüksek basınçtan hesaplanması önlendi). `CAP : 10''`, `ÇAP : 40'' API X65M` ve `30" DOĞAL GAZ BORU HATTI` kalıpları CAD/PDF/OCR okuyucularında desteklendi; AutoCAD PDF'lerdeki `KALINLI·I` karakter varyantı `LABELED_WT_PATTERN` içine eklendi.
+- **Çok Şablonlu / Çok Paftalı / `PaperSpace` BOTAŞ CAD Okuyucu & `68_72.DWG` Fix:** `PR_YAZ` yanında `PR_ENK_KM`/`PR_ENK_Z`/`PR_BORU_UST`, `Prf Kilometre`/`Prf Arazi Kotu`/`Prf Kirmizi Kot`, `BOY_YAZI`/`BORU_USTU`, `MVS_PROFIL_KM`/`Profil Yazi` katmanları ve tüm `PaperSpace` layout'ları şerit bazlı ayrıştırıldı. `68_72.DWG` (`20.0..22.24 m`) ve `00_04.DWG` çift KP bandı ara-mesafe sızıntıları giderildi; `BOY_SOME_TABLO_YAZI` ve `KM_TABSOM` `SOME` kurp tabloları desteklendi; `Y_KOT_NOKTASI`/`NKOT`/`N_TAKEOMETRI` nokta bulutları atlanarak ve `dwg2dxf` zaman aşımı `300 sn` yapılarak büyük `.DWG` işleme hızlandırıldı. Generic DXF fallback'te azalan KP sırası (`ValidationError`) çökmesi ve sahte UTM/kağıt kotu (`4.08M–4.49M m`) kabulü engellendi.
+- **Döndürülmüş Vektörel PDF (`rotation=90/180/270`) Okuma:** `page.rotation_matrix` normalizasyonuyla AutoCAD PDF çıktılarındaki kelime ve çizim koordinatları ekran yönüne çevrildi; doğrudan yatay KP/zemin/boru kot bandı ve PDF içi çok satırlı `SOME` kurp tablosu ayrıştırıcısı eklendi.
+- **Yan Dosya Filtreleme, `.DGN` Yönlendirmesi ve Hızlı Excel Dışa Aktarımı:** Klasör yüklemelerinde `.dwl`, `.dwl2`, `.bak`, `.ctb`, `.stb`, `.log`, `.tmp`, `.ds_store` dosyaları sessizce elendi; MicroStation `.DGN` için `.DWG`/`.DXF` dışa aktarım yönlendirmesi eklendi. `Birleştirilmiş Profil` Excel çıktısında `>1.500` satırlı sayfalar için kenarlık döngüsü kaldırılıp `values_only=True` örneklemeli sütun genişliğiyle 16.000 nokta üretimi `42.5 sn` → `<3.0 sn` seviyesine indirildi.
+
 ## [1.2.1] - 2026-12-01
 
 ### İyileştirildi ve Düzeltildi

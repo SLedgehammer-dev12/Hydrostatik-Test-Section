@@ -19,13 +19,17 @@ from .common import (
     CLASS_PATTERN,
     DESIGN_P_PATTERN,
     GRADE_PATTERN,
+    KP_PATTERN,
     LABELED_WT_PATTERN,
     OD_PATTERN,
     SMYS_PATTERN,
     OcrToken,
     ParsedSheet,
     classify_feature_text,
+    extract_od_mm_from_text,
     extract_profile_from_tokens,
+    infer_smys_from_grade,
+    is_interdistance_or_depth_band,
     parse_kp_to_m,
     parse_number,
 )
@@ -37,11 +41,286 @@ from .image_parser import (
 )
 
 
+def _normalized_page_words(page: fitz.Page) -> list[tuple]:
+    """Return page words transformed into visual (rotated) page.rect coordinates."""
+    raw = page.get_text("words") or []
+    if not raw or (page.rotation % 360) == 0:
+        return raw
+    mat = page.rotation_matrix
+    out: list[tuple] = []
+    for w in raw:
+        r = fitz.Rect(w[:4]) * mat
+        out.append((float(r.x0), float(r.y0), float(r.x1), float(r.y1), w[4], w[5], w[6], w[7]))
+    return out
+
+
+def _words_to_visual_lines(words: list[tuple], tol_y: float = 4.5) -> str:
+    """Group PDF words by visual Y baseline into readable horizontal text lines."""
+    if not words:
+        return ""
+    rows: list[tuple[float, list[tuple[float, str]]]] = []
+    for w in sorted(words, key=lambda it: (0.5 * (it[1] + it[3]), 0.5 * (it[0] + it[2]))):
+        xc = 0.5 * (float(w[0]) + float(w[2]))
+        yc = 0.5 * (float(w[1]) + float(w[3]))
+        txt = str(w[4]).strip()
+        if not txt:
+            continue
+        if not rows or abs(yc - rows[-1][0]) > tol_y:
+            rows.append((yc, [(xc, txt)]))
+        else:
+            rows[-1][1].append((xc, txt))
+            n = len(rows[-1][1])
+            rows[-1] = (((rows[-1][0] * (n - 1)) + yc) / n, rows[-1][1])
+    return "\n".join(
+        " ".join(tok for _, tok in sorted(bucket, key=lambda pair: pair[0]))
+        for _, bucket in rows
+    )
+
+
+def _extract_vector_text_bands_from_words(
+    words: list[tuple], filename: str
+) -> list[ElevationPoint]:
+    """Extract exact numerical KP -> ground/pipe elevations from horizontal PDF profile bands."""
+    if len(words) < 12:
+        return []
+
+    kp_words: list[tuple[float, float, float]] = []
+    for w in words:
+        txt = str(w[4]).strip()
+        if len(KP_PATTERN.findall(txt)) != 1:
+            continue
+        kp = parse_kp_to_m(txt)
+        if kp is not None:
+            kp_words.append((0.5 * (float(w[0]) + float(w[2])), 0.5 * (float(w[1]) + float(w[3])), kp))
+
+    if len(kp_words) < 5:
+        return []
+
+    kp_rows: list[list[tuple[float, float, float]]] = []
+    for item in sorted(kp_words, key=lambda t: t[1]):
+        placed = False
+        for row in kp_rows:
+            if abs(item[1] - row[0][1]) <= 4.5:
+                row.append(item)
+                placed = True
+                break
+        if not placed:
+            kp_rows.append([item])
+
+    best_kp_row = max(kp_rows, key=len)
+    if len(best_kp_row) < 5:
+        return []
+    best_kp_row.sort(key=lambda t: t[0])
+    # Filter to strictly monotonic forward progression (drops duplicate stray headers)
+    kp_clean: list[tuple[float, float, float]] = [best_kp_row[0]]
+    for x, y, kp in best_kp_row[1:]:
+        if x > kp_clean[-1][0] + 1.0 and kp >= kp_clean[-1][2] - 5.0:
+            kp_clean.append((x, y, kp))
+    if len(kp_clean) < 5:
+        return []
+
+    kp_row_y = sum(t[1] for t in kp_clean) / len(kp_clean)
+    x_min_kp, x_max_kp = kp_clean[0][0], kp_clean[-1][0]
+    dxs = sorted(kp_clean[i + 1][0] - kp_clean[i][0] for i in range(len(kp_clean) - 1))
+    median_dx = dxs[len(dxs) // 2] if dxs else 30.0
+    tol_x = max(12.0, min(40.0, median_dx * 0.45))
+
+    # Collect horizontal numeric elevation rows in the KP profile X range
+    num_items: list[tuple[float, float, float]] = []
+    for w in words:
+        txt = str(w[4]).strip()
+        if not txt or "+" in txt or "L=" in txt.upper():
+            continue
+        xc = 0.5 * (float(w[0]) + float(w[2]))
+        yc = 0.5 * (float(w[1]) + float(w[3]))
+        if xc < x_min_kp - tol_x or xc > x_max_kp + tol_x:
+            continue
+        if abs(yc - kp_row_y) <= 4.5 or abs(yc - kp_row_y) > 400.0:
+            continue
+        val = parse_number(txt)
+        if val is not None and -150.0 <= val <= 4200.0:
+            num_items.append((xc, yc, val))
+
+    if len(num_items) < 5:
+        return []
+
+    num_rows: list[list[tuple[float, float, float]]] = []
+    for item in sorted(num_items, key=lambda t: t[1]):
+        placed = False
+        for row in num_rows:
+            if abs(item[1] - row[0][1]) <= 4.5:
+                row.append(item)
+                placed = True
+                break
+        if not placed:
+            num_rows.append([item])
+
+    min_matches = max(5, int(len(kp_clean) * 0.55))
+    elev_bands: list[tuple[float, float, int, list[tuple[float, float]]]] = []
+    for row in num_rows:
+        if len(row) < min_matches:
+            continue
+        vals = [t[2] for t in row]
+        if is_interdistance_or_depth_band(vals):
+            continue
+        pts_xy = [(t[0], t[2]) for t in row]
+        matched = sum(1 for xk, _, _ in kp_clean if any(abs(xe - xk) <= tol_x for xe, _ in pts_xy))
+        if matched >= min_matches:
+            row_y = sum(t[1] for t in row) / len(row)
+            elev_bands.append((row_y, sorted(vals)[len(vals) // 2], matched, pts_xy))
+
+    if not elev_bands:
+        return []
+
+    has_elevated = any(med > 40.0 for _, med, _, _ in elev_bands)
+    if has_elevated:
+        elev_bands = [
+            b for b in elev_bands if not (min(v for _, v in b[3]) >= 0.0 and max(v for _, v in b[3]) <= 35.0)
+        ]
+    if not elev_bands:
+        return []
+
+    ground_pts: list[tuple[float, float]] = []
+    pipe_pts: list[tuple[float, float]] = []
+    if len(elev_bands) >= 2:
+        elev_bands.sort(key=lambda b: b[1])
+        best_pair = None
+        for i in range(len(elev_bands)):
+            for j in range(i + 1, len(elev_bands)):
+                low_b, high_b = elev_bands[i], elev_bands[j]
+                if abs(high_b[1] - low_b[1]) <= 25.0:
+                    score = (high_b[2] + low_b[2], -abs(high_b[1] - low_b[1]))
+                    if best_pair is None or score > best_pair[0]:
+                        best_pair = (score, high_b[3], low_b[3])
+        if best_pair is not None:
+            ground_pts, pipe_pts = best_pair[1], best_pair[2]
+        else:
+            ground_pts = max(elev_bands, key=lambda b: (b[2], b[1]))[3]
+    else:
+        ground_pts = elev_bands[0][3]
+
+    def match_val(pts_list: list[tuple[float, float]], target_x: float) -> float | None:
+        if not pts_list:
+            return None
+        best = min(pts_list, key=lambda kv: abs(kv[0] - target_x))
+        return best[1] if abs(best[0] - target_x) <= tol_x else None
+
+    points: list[ElevationPoint] = []
+    for xk, _, kp_m in kp_clean:
+        g_val = match_val(ground_pts, xk)
+        p_val = match_val(pipe_pts, xk)
+        if g_val is None and p_val is None:
+            continue
+        points.append(
+            ElevationPoint(
+                kp_m=round(kp_m, 3),
+                ground_elev_m=round(g_val if g_val is not None else p_val, 3),
+                pipe_elev_m=round(p_val, 3) if p_val is not None else None,
+                source_file=filename,
+                confidence=0.95,
+            )
+        )
+    return points if len(points) >= 5 else []
+
+
+def _extract_some_table_from_words(
+    words: list[tuple], filename: str, min_kp: float, max_kp: float
+) -> list[HorizontalCurve]:
+    """Parse horizontal multi-row SOME curve tables from positioned PDF words."""
+    if not words:
+        return []
+    rows: list[tuple[float, list[tuple[float, str]]]] = []
+    for w in sorted(words, key=lambda it: (0.5 * (it[1] + it[3]), 0.5 * (it[0] + it[2]))):
+        xc = 0.5 * (float(w[0]) + float(w[2]))
+        yc = 0.5 * (float(w[1]) + float(w[3]))
+        txt = str(w[4]).strip()
+        if not txt:
+            continue
+        if not rows or abs(yc - rows[-1][0]) > 4.5:
+            rows.append((yc, [(xc, txt)]))
+        else:
+            rows[-1][1].append((xc, txt))
+    for _, items in rows:
+        items.sort(key=lambda pair: pair[0])
+
+    row_keys = {"A", "R", "T", "L", "D", "B", "TO", "TF", "Y", "X"}
+    curves: list[HorizontalCurve] = []
+    idx = 0
+    while idx < len(rows):
+        hdr_y, hdr_items = rows[idx]
+        if len(hdr_items) < 2 or hdr_items[0][1].strip().upper() not in {"SOME", "IP"}:
+            idx += 1
+            continue
+        cols = [(hx, htxt.strip()) for hx, htxt in hdr_items[1:]]
+        cols.sort(key=lambda pair: pair[0])
+        dx = (cols[1][0] - cols[0][0]) if len(cols) >= 2 else 80.0
+        col_data: list[dict[str, str]] = [{} for _ in cols]
+        sub_idx = idx + 1
+        while sub_idx < len(rows) and sub_idx <= idx + 14:
+            sub_y, r_items = rows[sub_idx]
+            if abs(sub_y - hdr_y) > 260.0:
+                break
+            if not r_items:
+                sub_idx += 1
+                continue
+            label = r_items[0][1].strip().upper()
+            if label in {"SOME", "IP"}:
+                break
+            if label not in row_keys:
+                sub_idx += 1
+                continue
+            for vx, vtxt in r_items[1:]:
+                best_k = min(range(len(cols)), key=lambda k: abs(vx - cols[k][0]))
+                if abs(vx - cols[best_k][0]) <= max(35.0, 0.7 * dx):
+                    col_data[best_k][label] = vtxt.strip()
+            sub_idx += 1
+
+        for k, (_, some_no) in enumerate(cols):
+            d = col_data[k]
+            to_kp = parse_kp_to_m(d.get("TO", ""))
+            tf_kp = parse_kp_to_m(d.get("TF", ""))
+            easting = parse_number(d.get("Y", ""))
+            northing = parse_number(d.get("X", ""))
+            if (
+                easting is not None
+                and northing is not None
+                and easting > 1_500_000.0
+                and northing < 1_000_000.0
+            ):
+                easting, northing = northing, easting
+            if easting is None and northing is None and to_kp is None and tf_kp is None:
+                continue
+            kp_m = (
+                0.5 * (to_kp + tf_kp)
+                if to_kp is not None and tf_kp is not None
+                else (to_kp if to_kp is not None else (tf_kp if tf_kp is not None else (min_kp if not curves else max_kp)))
+            )
+            curves.append(
+                HorizontalCurve(
+                    some_no=some_no,
+                    kp_m=round(kp_m, 3),
+                    to_kp_m=round(to_kp, 3) if to_kp is not None else None,
+                    tf_kp_m=round(tf_kp, 3) if tf_kp is not None else None,
+                    radius_m=parse_number(d.get("R", "")) or 0.0,
+                    angle_grad=parse_number(d.get("A", "")) or 0.0,
+                    tangent_m=parse_number(d.get("T", "")) or 0.0,
+                    arc_length_m=parse_number(d.get("L") or d.get("D") or "") or 0.0,
+                    bisectrix_m=parse_number(d.get("B", "")) or 0.0,
+                    easting_m=easting,
+                    northing_m=northing,
+                    source_file=filename,
+                )
+            )
+        idx = sub_idx
+    return curves
+
+
 def _extract_vector_profile_from_page(
-    page: fitz.Page, filename: str
+    page: fitz.Page, filename: str, words: list[tuple] | None = None
 ) -> tuple[list[ElevationPoint], list[str]]:
     """Calibrate KP (x) and Elevation (y) axes from vector PDF words & drawings."""
-    words = page.get_text("words")  # (x0, y0, x1, y1, word, block, line, word_no)
+    if words is None:
+        words = _normalized_page_words(page)
     if not words:
         return ([], [])
 
@@ -124,11 +403,15 @@ def _extract_vector_profile_from_page(
     chart_y0 = y_top - 15.0
     chart_y1 = kp_row_y + 15.0
 
+    rot_needed = (page.rotation % 360) != 0
+    rot_mat = page.rotation_matrix if rot_needed else None
     best_pts: list[tuple[float, float]] = []
     for d in page.get_drawings():
         rect = d.get("rect")
         if not rect:
             continue
+        if rot_mat is not None:
+            rect = rect * rot_mat
         if rect.x0 < chart_x0 - 30 or rect.x1 > chart_x1 + 30:
             continue
         if rect.y0 < chart_y0 - 30 or rect.y1 > chart_y1 + 30:
@@ -139,15 +422,19 @@ def _extract_vector_profile_from_page(
         for it in items:
             kind = it[0]
             if kind == "l":
-                x1, y1 = float(it[1].x), float(it[1].y)
-                x2, y2 = float(it[2].x), float(it[2].y)
+                p1 = (it[1] * rot_mat) if rot_mat is not None else it[1]
+                p2 = (it[2] * rot_mat) if rot_mat is not None else it[2]
+                x1, y1 = float(p1.x), float(p1.y)
+                x2, y2 = float(p2.x), float(p2.y)
                 if diag_only and (abs(x2 - x1) <= 0.4 or abs(y2 - y1) <= 0.4):
                     continue
                 pts.append((x1, y1))
                 pts.append((x2, y2))
             elif kind == "c":
-                pts.append((float(it[1].x), float(it[1].y)))
-                pts.append((float(it[4].x), float(it[4].y)))
+                p1 = (it[1] * rot_mat) if rot_mat is not None else it[1]
+                p4 = (it[4] * rot_mat) if rot_mat is not None else it[4]
+                pts.append((float(p1.x), float(p1.y)))
+                pts.append((float(p4.x), float(p4.y)))
         if len(pts) > len(best_pts) and (rect.x1 - rect.x0) > (chart_x1 - chart_x0) * 0.25:
             best_pts = pts
 
@@ -318,15 +605,15 @@ def _extract_metadata_from_text(
     design_p = None
     meta_warnings: list[str] = []
 
-    m_od = OD_PATTERN.search(text)
-    if m_od:
-        od_mm = parse_number(m_od.group(1))
+    od_mm = extract_od_mm_from_text(text)
     m_smys = SMYS_PATTERN.search(text)
     if m_smys:
         smys_mpa = parse_number(m_smys.group(1))
     m_grade = GRADE_PATTERN.search(text)
     if m_grade:
         grade = m_grade.group(1).upper()
+    if smys_mpa is None and grade is not None:
+        smys_mpa = infer_smys_from_grade(grade)
     m_dp = DESIGN_P_PATTERN.search(text)
     if m_dp:
         design_p = parse_number(m_dp.group(1))
@@ -412,6 +699,7 @@ def parse_pdf_file(file_path: str | Path, original_name: str | None = None) -> P
 
     all_text_parts: list[str] = []
     feature_text_parts: list[str] = []
+    all_vector_words: list[tuple] = []
     points: list[ElevationPoint] = []
     warnings: list[str] = []
     has_vector_pts = False
@@ -432,14 +720,16 @@ def parse_pdf_file(file_path: str | Path, original_name: str | None = None) -> P
             page = doc[page_idx]
             txt = page.get_text("text") or ""
             if len(txt.strip()) >= 40:
-                # Filter out bottom-right title-block/antet text for crossing feature matching while keeping full metadata text
-                words = page.get_text("words") or []
+                # Transform words into visual rotated page.rect coordinates (fixes AutoCAD rotation=90/180/270 PDFs)
+                words = _normalized_page_words(page)
+                all_vector_words.extend(words)
                 rect = page.rect
+                page_txt = _words_to_visual_lines(words) if (page.rotation % 360) != 0 and words else txt
                 filtered_words = [
                     w for w in words
-                    if not (w[0] > rect.width * 0.72 and w[1] > rect.height * 0.72 and len(txt) > 300)
+                    if not (w[0] > rect.width * 0.72 and w[1] > rect.height * 0.72 and len(page_txt) > 300)
                 ]
-                all_text_parts.append(txt)
+                all_text_parts.append(page_txt)
                 word_tokens = [
                     OcrToken(
                         text=str(w[4]),
@@ -451,28 +741,33 @@ def parse_pdf_file(file_path: str | Path, original_name: str | None = None) -> P
                     )
                     for w in filtered_words
                 ]
-                feature_text_parts.append(tokens_to_lines(word_tokens) if word_tokens else txt)
+                feature_text_parts.append(_words_to_visual_lines(filtered_words) if filtered_words else page_txt)
 
-                pts, warn = _extract_vector_profile_from_page(page, filename)
-                if len(pts) >= 2:
-                    points.extend(pts)
-                    warnings.extend(warn)
+                band_pts = _extract_vector_text_bands_from_words(words, filename)
+                if len(band_pts) >= 5:
+                    points.extend(band_pts)
                     has_vector_pts = True
                 else:
-                    col_pts = _extract_columnar_km_kot_table(words, filename)
-                    if len(col_pts) >= 2:
-                        points.extend(col_pts)
+                    pts, warn = _extract_vector_profile_from_page(page, filename, words=words)
+                    if len(pts) >= 2:
+                        points.extend(pts)
+                        warnings.extend(warn)
                         has_vector_pts = True
                     else:
-                        sp_pts, _, _, _, _ = extract_profile_from_tokens(word_tokens, filename)
-                        if len(sp_pts) >= 2:
-                            points.extend(sp_pts)
+                        col_pts = _extract_columnar_km_kot_table(words, filename)
+                        if len(col_pts) >= 2:
+                            points.extend(col_pts)
                             has_vector_pts = True
                         else:
-                            tab_pts = _extract_tabular_lines(txt, filename)
-                            if tab_pts:
-                                points.extend(tab_pts)
+                            sp_pts, _, _, _, _ = extract_profile_from_tokens(word_tokens, filename)
+                            if len(sp_pts) >= 2:
+                                points.extend(sp_pts)
                                 has_vector_pts = True
+                            else:
+                                tab_pts = _extract_tabular_lines(page_txt, filename)
+                                if tab_pts:
+                                    points.extend(tab_pts)
+                                    has_vector_pts = True
             else:
                 # Scanned PDF -> dynamic DPI scaling to cap A0/A1 page RAM, then offline OCR
                 rect = page.rect
@@ -530,6 +825,10 @@ def parse_pdf_file(file_path: str | Path, original_name: str | None = None) -> P
     )
     warnings.extend(meta_warns)
     curves = _extract_some_curves_from_text(combined_text)
+    if len(curves) < 2 and all_vector_words:
+        table_curves = _extract_some_table_from_words(all_vector_words, filename, min_kp, max_kp)
+        if len(table_curves) > len(curves):
+            curves = table_curves
 
     if points:
         confidence = round(sum(p.confidence for p in points) / len(points), 3)

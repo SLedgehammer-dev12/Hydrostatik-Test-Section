@@ -28,6 +28,14 @@ IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
 TABLE_EXTS = {".xlsx", ".xlsm", ".xls", ".csv", ".tsv", ".txt", ".ncn"}
 KML_EXTS = {".kml", ".kmz"}
 GIS_EXTS = {".geojson", ".gpx", ".xml"}
+IGNORED_SIDECAR_EXTS = {".dwl", ".dwl2", ".bak", ".ctb", ".stb", ".log", ".tmp", ".err", ".sv$"}
+IGNORED_SIDECAR_NAMES = {".ds_store", "thumbs.db"}
+
+
+def is_ignored_sidecar_file(filename: str | Path) -> bool:
+    """Return True for CAD lock/backup/plot sidecar files that carry no profile geometry."""
+    p = Path(str(filename))
+    return p.name.lower() in IGNORED_SIDECAR_NAMES or p.suffix.lower() in IGNORED_SIDECAR_EXTS
 
 
 def parse_single_file(file_path: str | Path, original_name: str | None = None) -> ParsedSheet:
@@ -35,6 +43,12 @@ def parse_single_file(file_path: str | Path, original_name: str | None = None) -
     ext = path.suffix.lower()
     if ext in CAD_EXTS:
         return parse_cad_file(path, original_name=original_name)
+    if ext == ".dgn":
+        display_name = original_name or path.name
+        raise ValueError(
+            f"MicroStation (.DGN) formatı ({display_name}) doğrudan okunamamaktadır; "
+            "lütfen dosyayı MicroStation veya AutoCAD ile .DWG ya da .DXF olarak dışa aktarıp yükleyin."
+        )
     if ext in PDF_EXTS:
         return parse_pdf_file(path, original_name=original_name)
     if ext in IMAGE_EXTS:
@@ -274,6 +288,8 @@ def parse_and_merge_files(
     partial_errors: list[str] = []
     first_exc: Exception | None = None
     for fpath, orig_name in files:
+        if is_ignored_sidecar_file(orig_name or fpath):
+            continue
         try:
             sheets.append(parse_single_file(fpath, original_name=orig_name))
         except Exception as exc:

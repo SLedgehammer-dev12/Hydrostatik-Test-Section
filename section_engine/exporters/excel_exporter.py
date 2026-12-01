@@ -38,23 +38,40 @@ def _apply_table_formatting(
     col_formats: dict[int, str] | None = None,
 ) -> None:
     col_formats = col_formats or {}
-    for r in range(start_row, end_row + 1):
-        for c_idx in range(1, ws.max_column + 1):
-            cell = ws.cell(row=r, column=c_idx)
+    row_count = end_row - start_row + 1
+    if row_count > 1500:
+        for c_idx, num_fmt in col_formats.items():
+            for (cell,) in ws.iter_rows(
+                min_row=start_row, max_row=end_row, min_col=c_idx, max_col=c_idx
+            ):
+                if isinstance(cell.value, (int, float)):
+                    cell.number_format = num_fmt
+        return
+
+    for row in ws.iter_rows(min_row=start_row, max_row=end_row, max_col=ws.max_column):
+        for c_idx, cell in enumerate(row, start=1):
             cell.border = _CELL_BORDER
             if c_idx in col_formats and isinstance(cell.value, (int, float)):
                 cell.number_format = col_formats[c_idx]
 
 
 def _auto_fit(ws) -> None:
-    for col in ws.columns:
-        max_len = 0
-        col_letter = get_column_letter(col[0].column)
-        for cell in col:
-            val = str(cell.value or "")
-            if val.startswith("="):
-                val = "123456.78"
-            max_len = max(max_len, len(val))
+    max_row = ws.max_row or 0
+    max_col = ws.max_column or 0
+    if max_row == 0 or max_col == 0:
+        return
+    widths = [0] * max_col
+    row_ranges = [(1, max_row)] if max_row <= 300 else [(1, 200), (max(201, max_row - 49), max_row)]
+    for r0, r1 in row_ranges:
+        for row in ws.iter_rows(min_row=r0, max_row=r1, max_col=max_col, values_only=True):
+            for idx, raw_val in enumerate(row):
+                val = str(raw_val or "")
+                if val.startswith("="):
+                    val = "123456.78"
+                if len(val) > widths[idx]:
+                    widths[idx] = len(val)
+    for idx, max_len in enumerate(widths, start=1):
+        col_letter = get_column_letter(idx)
         ws.column_dimensions[col_letter].width = min(max(max_len + 4, 12), 42)
 
 
