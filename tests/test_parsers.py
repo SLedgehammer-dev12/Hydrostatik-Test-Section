@@ -690,7 +690,8 @@ def test_dwg_unicode_path_and_minimal_fallback_roundtrip(tmp_path: pathlib.Path)
 
     uni_dir = tmp_path / "Şırnak_İdil_Paftalar"
     uni_dir.mkdir(parents=True)
-    dxf_p = uni_dir / "smoke.dxf"
+    dxf_p = tmp_path / "smoke.dxf"
+    ascii_dwg = tmp_path / "smoke.dwg"
     dwg_p = uni_dir / "Şırnak_Örnek_01.dwg"
 
     doc = ezdxf.new("R2000")
@@ -700,7 +701,8 @@ def test_dwg_unicode_path_and_minimal_fallback_roundtrip(tmp_path: pathlib.Path)
     msp.add_text("1+000", dxfattribs={"insert": (1000.0, 840.0), "height": 2.5})
     doc.saveas(str(dxf_p))
 
-    subprocess.run([dxf2dwg, "-y", "-o", str(dwg_p), str(dxf_p)], check=True)
+    subprocess.run([dxf2dwg, "-y", "-o", "smoke.dwg", "smoke.dxf"], cwd=str(tmp_path), check=True)
+    ascii_dwg.rename(dwg_p)
     sheet = parse_cad_file(dwg_p)
     assert len(sheet.points) >= 3
     assert sheet.points[0].kp_m == pytest.approx(0.0)
