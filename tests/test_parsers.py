@@ -1118,6 +1118,77 @@ def test_grade_mojibake_legend_outlier_and_zero_handle_regressions(tmp_path: pat
     assert len(list(reloaded.modelspace())) == 1
 
 
+def test_drive_sheet_regressions_notes_layer0_some_and_anchored_wt(tmp_path: pathlib.Path):
+    from section_engine.parsers.dwg_dxf_parser import _extract_botas_some_table
+
+    # 1) Long numbered general-note MTEXT paragraph mentioning HAT VANASI must not force a split
+    note = (
+        "1.\tBORU HATTI ÜST KOTU, BOTAŞ TİPİK ÇİZİMLERİ DOĞRULTUSUNDA BELİRLENMİŞTİR. "
+        "8.\tKP: 16+107.12'DE TÜRKMEN HAT VANASI KAZI PLANI'NA BAKINIZ."
+    )
+    assert classify_feature_text(note) is None
+    assert classify_feature_text("Türkmenköy Hat Vanası") == ("valve_station", True, False)
+
+    # 2) SOME table placed on layer '0' (no SOME layer name) still extracts horizontal curves
+    texts = [
+        ("0", 100.0, 200.0, "SOME"),
+        ("0", 250.0, 200.0, "S1"),
+        ("0", 400.0, 200.0, "S2"),
+        ("0", 100.0, 180.0, "A"),
+        ("0", 250.0, 180.0, "18.5"),
+        ("0", 400.0, 180.0, "12.0"),
+        ("0", 100.0, 160.0, "R"),
+        ("0", 250.0, 160.0, "50"),
+        ("0", 400.0, 160.0, "60"),
+        ("0", 100.0, 140.0, "TO"),
+        ("0", 250.0, 140.0, "0+500.00"),
+        ("0", 400.0, 140.0, "1+500.00"),
+        ("0", 100.0, 120.0, "TF"),
+        ("0", 250.0, 120.0, "0+520.00"),
+        ("0", 400.0, 120.0, "1+520.00"),
+        ("0", 100.0, 100.0, "Y"),
+        ("0", 250.0, 100.0, "500100.00"),
+        ("0", 400.0, 100.0, "501100.00"),
+        ("0", 100.0, 80.0, "X"),
+        ("0", 250.0, 80.0, "4400100.00"),
+        ("0", 400.0, 80.0, "4400500.00"),
+    ]
+    curves = _extract_botas_some_table(texts, "some0.dwg", 0.0, 2000.0)
+    assert len(curves) == 2
+    assert curves[0].some_no == "S1"
+    assert curves[1].some_no == "S2"
+
+    # 3) Wall thickness aligned horizontally to 'ET KALINLIĞI' anchor on another layer is extracted
+    doc = ezdxf.new("R2010")
+    msp = doc.modelspace()
+    doc.layers.add("PRF KILOMETRE")
+    doc.layers.add("PRF ARAZI KOTU")
+    doc.layers.add("LEJ_ANTETSK")
+    doc.layers.add("PG_ALTYAZI")
+    for idx in range(6):
+        x = 100.0 + idx * 100.0
+        msp.add_text(f"0+{idx * 200:03d}.00", dxfattribs={"layer": "PRF KILOMETRE", "insert": (x, 200.0)})
+        msp.add_text(f"{1850.0 + idx:.2f}", dxfattribs={"layer": "PRF ARAZI KOTU", "insert": (x, 260.0)})
+    msp.add_text("ET KALINLIĞI", dxfattribs={"layer": "LEJ_ANTETSK", "insert": (20.0, 120.0)})
+    msp.add_text("5.2 mm", dxfattribs={"layer": "PG_ALTYAZI", "insert": (200.0, 122.0)})
+    msp.add_text("8.7 mm", dxfattribs={"layer": "PG_ALTYAZI", "insert": (500.0, 121.0)})
+    dxf_path = tmp_path / "anchored_wt.dxf"
+    doc.saveas(str(dxf_path))
+    sheet = parse_cad_file(dxf_path)
+    assert [round(w.wall_thickness_mm, 1) for w in sheet.wt_segments] == [5.2, 8.7]
+
+    # 4) Mixed-layer SOME table (headers on KM_TABSOM + numeric cells on layer '0')
+    mixed_texts = [
+        ("KM_TABSOM" if layer == "0" and val in {"SOME", "S1", "S2", "A", "R", "TO", "TF", "Y", "X"} else "0", x, y, val)
+        for layer, x, y, val in texts
+    ]
+    mixed_curves = _extract_botas_some_table(mixed_texts, "mixed_some.dwg", 0.0, 2000.0)
+    assert len(mixed_curves) == 2
+    assert mixed_curves[0].some_no == "S1"
+    assert mixed_curves[1].easting_m == 501100.0
+
+
+
 
 
 

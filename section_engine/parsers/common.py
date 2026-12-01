@@ -262,6 +262,9 @@ def classify_feature_text(text: str) -> tuple[FeatureType, bool, bool] | None:
     """Classify a CAD/PDF feature label using word-boundary regexes to avoid substring false positives."""
     if not text:
         return None
+    stripped = text.strip()
+    if len(stripped) > 140 or re.match(r"^\s*\d+\.\s*\t", text):
+        return None
     if re.search(r"\.{4,}|\blm\s*-\s*\.{2,}", text, re.I):
         return None
     low = text.replace("İ", "i").replace("I", "ı").lower().replace("\u0307", "")
@@ -269,6 +272,8 @@ def classify_feature_text(text: str) -> tuple[FeatureType, bool, bool] | None:
     if not low:
         return None
     if re.search(r"\b(?:lejant|semboller|legend)\b", low):
+        return None
+    if re.search(r"\b(?:bkz\.?|kurum\s+g[öo]r[üu][şs]leri|raporu\s+ile|bak[ıi]n[ıi]z)\b", low):
         return None
     if re.search(r"\b(?:pig|launcher|receiver|pig istasyon\w*)\b", low):
         return ("pig_station", True, False)

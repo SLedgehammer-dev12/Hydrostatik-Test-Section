@@ -346,119 +346,160 @@ def _extract_botas_some_table(
     min_kp: float,
     max_kp: float,
 ) -> list[HorizontalCurve]:
-    """Parse TABLO_SOME_TABLOSU / BOY_SOME_TABLO_YAZI / KM_TABSOM blocks from BOTAŞ CAD sheets."""
-    some_txt = [(x, y, t) for layer, x, y, t in texts if _is_some_table_layer(layer)]
-    if len(some_txt) < 12:
-        return []
-
-    # Group texts into Y rows (tolerance 5 drawing units), sorted top-to-bottom
-    rows: list[tuple[float, list[tuple[float, str]]]] = []
-    for x, y, t in sorted(some_txt, key=lambda item: -item[1]):
-        if not rows or abs(y - rows[-1][0]) > 5.0:
-            rows.append((y, [(x, t)]))
-        else:
-            rows[-1][1].append((x, t))
-    for _, items in rows:
-        items.sort(key=lambda pair: pair[0])
-
+    """Parse TABLO_SOME_TABLOSU / BOY_SOME_TABLO_YAZI / KM_TABSOM or mixed/layer-0 SOME blocks from BOTAŞ CAD sheets."""
     row_keys = {"A", "R", "T", "L", "D", "B", "TO", "TF", "Y", "X"}
-    curves: list[HorizontalCurve] = []
 
-    idx = 0
-    while idx < len(rows):
-        _, header_items = rows[idx]
-        hdr_label = header_items[0][1].strip().upper() if header_items else ""
-        if hdr_label not in {"SOME", "IP"} or len(header_items) < 2:
-            idx += 1
-            continue
-
-        cols = [(hx, htxt.strip()) for hx, htxt in header_items[1:]]
-        cols.sort(key=lambda item: item[0])
-        if len(cols) >= 2:
-            diffs = sorted(cols[k + 1][0] - cols[k][0] for k in range(len(cols) - 1))
-            dx = diffs[len(diffs) // 2]
-            dx = max(dx, 40.0)
-        else:
-            dx = 130.0
-
-        col_data: list[dict[str, str]] = [{} for _ in cols]
-        sub_idx = idx + 1
-        while sub_idx < len(rows) and sub_idx <= idx + 16:
-            _, row_items = rows[sub_idx]
-            if not row_items:
-                sub_idx += 1
-                continue
-            label = row_items[0][1].strip().upper()
-            if label in {"SOME", "IP"}:
-                break
-            if label not in row_keys:
-                sub_idx += 1
-                continue
-            for vx, vtxt in row_items[1:]:
-                # Support both centered columns (BTE_SLF_01) and right-aligned columns (00_04)
-                nearest_k = min(range(len(cols)), key=lambda k: abs(vx - cols[k][0]))
-                if abs(vx - cols[nearest_k][0]) <= 0.42 * dx:
-                    assigned_k = nearest_k
-                else:
-                    assigned_k = None
-                    for k, (col_x, _) in enumerate(cols):
-                        if col_x - 0.88 * dx < vx <= col_x + 0.18 * dx:
-                            assigned_k = k
-                            break
-                    if assigned_k is None:
-                        assigned_k = min(
-                            range(len(cols)),
-                            key=lambda k: abs(vx - (cols[k][0] - 0.35 * dx)),
-                        )
-                col_data[assigned_k][label] = vtxt.strip()
-            sub_idx += 1
-
-        for k, (_, some_no) in enumerate(cols):
-            d = col_data[k]
-            to_kp = parse_kp_to_m(d.get("TO", ""))
-            tf_kp = parse_kp_to_m(d.get("TF", ""))
-            easting = parse_number(d.get("Y", ""))
-            northing = parse_number(d.get("X", ""))
-            if (
-                easting is not None
-                and northing is not None
-                and easting > 1_500_000.0
-                and northing < 1_000_000.0
-            ):
-                easting, northing = northing, easting
-            if easting is None and northing is None and to_kp is None and tf_kp is None:
-                continue
-
-            if to_kp is not None and tf_kp is not None:
-                kp_m = 0.5 * (to_kp + tf_kp)
-            elif to_kp is not None:
-                kp_m = to_kp
-            elif tf_kp is not None:
-                kp_m = tf_kp
+    def _parse_some_rows(some_txt: list[tuple[float, float, str]]) -> list[HorizontalCurve]:
+        if len(some_txt) < 12:
+            return []
+        # Group texts into Y rows (tolerance 5 drawing units), sorted top-to-bottom
+        rows: list[tuple[float, list[tuple[float, str]]]] = []
+        for x, y, t in sorted(some_txt, key=lambda item: -item[1]):
+            if not rows or abs(y - rows[-1][0]) > 5.0:
+                rows.append((y, [(x, t)]))
             else:
-                # Start/End SOME without TO/TF
-                kp_m = min_kp if not curves else max_kp
+                rows[-1][1].append((x, t))
+        for _, items in rows:
+            items.sort(key=lambda pair: pair[0])
 
-            arc_val = parse_number(d.get("L") or d.get("D") or "") or 0.0
-            curves.append(
-                HorizontalCurve(
-                    some_no=some_no,
-                    kp_m=round(kp_m, 3),
-                    to_kp_m=round(to_kp, 3) if to_kp is not None else None,
-                    tf_kp_m=round(tf_kp, 3) if tf_kp is not None else None,
-                    radius_m=parse_number(d.get("R", "")) or 0.0,
-                    angle_grad=parse_number(d.get("A", "")) or 0.0,
-                    tangent_m=parse_number(d.get("T", "")) or 0.0,
-                    arc_length_m=arc_val,
-                    bisectrix_m=parse_number(d.get("B", "")) or 0.0,
-                    easting_m=easting,
-                    northing_m=northing,
-                    source_file=filename,
+        curves: list[HorizontalCurve] = []
+        idx = 0
+        while idx < len(rows):
+            _, header_items = rows[idx]
+            hdr_label = header_items[0][1].strip().upper() if header_items else ""
+            if hdr_label not in {"SOME", "IP"} or len(header_items) < 2:
+                idx += 1
+                continue
+
+            cols = [(hx, htxt.strip()) for hx, htxt in header_items[1:]]
+            cols.sort(key=lambda item: item[0])
+            if len(cols) >= 2:
+                diffs = sorted(cols[k + 1][0] - cols[k][0] for k in range(len(cols) - 1))
+                dx = diffs[len(diffs) // 2]
+                dx = max(dx, 40.0)
+            else:
+                dx = 130.0
+
+            col_data: list[dict[str, str]] = [{} for _ in cols]
+            sub_idx = idx + 1
+            while sub_idx < len(rows) and sub_idx <= idx + 16:
+                _, row_items = rows[sub_idx]
+                if not row_items:
+                    sub_idx += 1
+                    continue
+                label = row_items[0][1].strip().upper()
+                if label in {"SOME", "IP"}:
+                    break
+                if label not in row_keys:
+                    sub_idx += 1
+                    continue
+                for vx, vtxt in row_items[1:]:
+                    # Support both centered columns (BTE_SLF_01) and right-aligned columns (00_04)
+                    nearest_k = min(range(len(cols)), key=lambda k: abs(vx - cols[k][0]))
+                    if abs(vx - cols[nearest_k][0]) <= 0.42 * dx:
+                        assigned_k = nearest_k
+                    else:
+                        assigned_k = None
+                        for k, (col_x, _) in enumerate(cols):
+                            if col_x - 0.88 * dx < vx <= col_x + 0.18 * dx:
+                                assigned_k = k
+                                break
+                        if assigned_k is None:
+                            assigned_k = min(
+                                range(len(cols)),
+                                key=lambda k: abs(vx - (cols[k][0] - 0.35 * dx)),
+                            )
+                    col_data[assigned_k][label] = vtxt.strip()
+                sub_idx += 1
+
+            for k, (_, some_no) in enumerate(cols):
+                d = col_data[k]
+                to_kp = parse_kp_to_m(d.get("TO", ""))
+                tf_kp = parse_kp_to_m(d.get("TF", ""))
+                easting = parse_number(d.get("Y", ""))
+                northing = parse_number(d.get("X", ""))
+                if (
+                    easting is not None
+                    and northing is not None
+                    and easting > 1_500_000.0
+                    and northing < 1_000_000.0
+                ):
+                    easting, northing = northing, easting
+                if easting is None and northing is None and to_kp is None and tf_kp is None:
+                    continue
+
+                if to_kp is not None and tf_kp is not None:
+                    kp_m = 0.5 * (to_kp + tf_kp)
+                elif to_kp is not None:
+                    kp_m = to_kp
+                elif tf_kp is not None:
+                    kp_m = tf_kp
+                else:
+                    # Start/End SOME without TO/TF
+                    kp_m = min_kp if not curves else max_kp
+
+                arc_val = parse_number(d.get("L") or d.get("D") or "") or 0.0
+                curves.append(
+                    HorizontalCurve(
+                        some_no=some_no,
+                        kp_m=round(kp_m, 3),
+                        to_kp_m=round(to_kp, 3) if to_kp is not None else None,
+                        tf_kp_m=round(tf_kp, 3) if tf_kp is not None else None,
+                        radius_m=parse_number(d.get("R", "")) or 0.0,
+                        angle_grad=parse_number(d.get("A", "")) or 0.0,
+                        tangent_m=parse_number(d.get("T", "")) or 0.0,
+                        arc_length_m=arc_val,
+                        bisectrix_m=parse_number(d.get("B", "")) or 0.0,
+                        easting_m=easting,
+                        northing_m=northing,
+                        source_file=filename,
+                    )
                 )
-            )
-        idx = sub_idx
+            idx = sub_idx
+        return curves
 
-    return curves
+    layer_txt = [(x, y, t) for layer, x, y, t in texts if _is_some_table_layer(layer)]
+    curves = _parse_some_rows(layer_txt)
+    if curves:
+        return curves
+
+    # Fallback 1: collect texts on the same layer as each 'SOME'/'IP' header anchor (e.g. TMK-KGZ-0001 layer '0')
+    anchors = [
+        (layer, x, y)
+        for layer, x, y, t in texts
+        if t.strip().upper() in {"SOME", "IP"}
+    ]
+    seen_xy: set[tuple[float, float, str]] = set()
+    same_layer_txt: list[tuple[float, float, str]] = []
+    for a_layer, hx, hy in anchors:
+        a_norm = _norm_layer(a_layer)
+        for layer, x, y, t in texts:
+            if _norm_layer(layer) != a_norm:
+                continue
+            if hx - 80.0 <= x <= hx + 4000.0 and hy - 500.0 <= y <= hy + 40.0:
+                key = (round(x, 3), round(y, 3), t)
+                if key not in seen_xy:
+                    seen_xy.add(key)
+                    same_layer_txt.append((x, y, t))
+    curves = _parse_some_rows(same_layer_txt)
+    if curves:
+        return curves
+
+    # Fallback 2: collect mixed SOME-layer + layer '0' texts near header anchors (e.g. TMK-KGZ-0002 KM_TABSOM + '0')
+    seen_xy.clear()
+    mixed_txt: list[tuple[float, float, str]] = []
+    for a_layer, hx, hy in anchors:
+        a_norm = _norm_layer(a_layer)
+        for layer, x, y, t in texts:
+            nl = _norm_layer(layer)
+            if nl != a_norm and nl != "0" and not _is_some_table_layer(layer):
+                continue
+            if hx - 80.0 <= x <= hx + 2000.0 and hy - 500.0 <= y <= hy + 40.0:
+                key = (round(x, 3), round(y, 3), t)
+                if key not in seen_xy:
+                    seen_xy.add(key)
+                    mixed_txt.append((x, y, t))
+    return _parse_some_rows(mixed_txt)
 
 
 def _extract_plan_polyline_fallback(msp, points: list[ElevationPoint]) -> list[ElevationPoint]:
@@ -876,6 +917,37 @@ def _parse_botas_profile_bands(
                     if val and 2.0 <= val <= 60.0:
                         kp_w = _map_x_across_strips(x, y, mappers, min_kp, max_kp)
                         wt_points_raw.append((kp_w, val))
+
+    if not wt_points_raw and max_kp > min_kp:
+        # Fallback 1: scan horizontally aligned WT values next to 'ET KALINLIĞI' / 'WALL THICKNESS' band labels
+        for space_texts, mappers in space_mappers:
+            wt_anchors = [
+                (x, y)
+                for _layer, x, y, t in space_texts
+                if any(k in t.upper() for k in ("ET KALINLIĞI", "ET KALINLIGI", "WALL THICKNESS"))
+            ]
+            for ax, ay in wt_anchors:
+                for _layer, x, y, t in space_texts:
+                    if abs(y - ay) <= 25.0 and x > ax + 10.0:
+                        m = WT_PATTERN.search(t)
+                        if m:
+                            val = parse_number(m.group(1))
+                            if val and 2.0 <= val <= 60.0:
+                                kp_w = _map_x_across_strips(x, y, mappers, min_kp, max_kp)
+                                wt_points_raw.append((kp_w, val))
+        # Fallback 2: explicit labeled WT strings on non-legend profile annotation layers
+        if not wt_points_raw:
+            for space_texts, mappers in space_mappers:
+                for layer, x, y, t in space_texts:
+                    nl = _norm_layer(layer)
+                    if any(kw in nl for kw in _NON_FEATURE_LAYER_KEYWORDS) or "HATICE" in nl:
+                        continue
+                    m = LABELED_WT_PATTERN.search(t)
+                    if m:
+                        val = parse_number(m.group(1))
+                        if val and 2.0 <= val <= 60.0:
+                            kp_w = _map_x_across_strips(x, y, mappers, min_kp, max_kp)
+                            wt_points_raw.append((kp_w, val))
 
     wt_segments: list[WallThicknessSegment] = []
     if wt_points_raw and max_kp > min_kp:
