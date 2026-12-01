@@ -598,6 +598,18 @@ def test_phase5_ngtl_5007_ab_coefficients_vp_dpdt_and_probes():
     assert prof.water_sources[0].purpose == "discharge"
 
 
+def test_geodesy_ignores_botas_sur_discipline_code():
+    from section_engine.domain.geodesy import detect_turkey_location_from_text
+
+    assert detect_turkey_location_from_text("BTE-NGTL-BLDN-SUR-PPL-DWG-0003.DWG") is None
+    assert detect_turkey_location_from_text("BTE-DOSB-SUR-PPL-ALS-0001-2.dwg") is None
+    hit = detect_turkey_location_from_text("Diyarbakır Sur Doğalgaz Hattı")
+    assert hit is not None
+    assert hit["province"] == "Diyarbakır"
+    assert hit["district"] == "Sur"
+
+
+
 
 
 

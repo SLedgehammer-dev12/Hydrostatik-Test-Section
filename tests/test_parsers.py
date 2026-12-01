@@ -1063,6 +1063,62 @@ def test_botas_dual_kp_rows_pr_yaz_and_pr_enk_km_do_not_leak_interdistance(tmp_p
     assert min(p.pipe_elev_m for p in sheet.points if p.pipe_elev_m is not None) > 600.0
 
 
+def test_grade_mojibake_legend_outlier_and_zero_handle_regressions(tmp_path: pathlib.Path):
+    from section_engine.domain.models import ElevationPoint
+    from section_engine.parsers.common import (
+        GRADE_PATTERN,
+        infer_smys_from_grade,
+        normalize_turkish_mojibake,
+        sanitize_profile_points,
+    )
+    from section_engine.parsers.dwg_dxf_parser import _sanitize_dxf_zero_handles
+
+    # 1) API-5L X 46 with hyphen & space
+    m = GRADE_PATTERN.search("Boru Cinsi: API-5L X 46 PSL2 10 inch")
+    assert m is not None
+    assert infer_smys_from_grade(m.group(1)) == 320.0
+
+    # 2) Legacy CP1254/AutoCAD Turkish mojibake normalization
+    assert normalize_turkish_mojibake("ET KALINLI—I MARMARÝS ÝL˙ESÝ BOTAÞ") == "ET KALINLIĞI MARMARİS İLÇESİ BOTAŞ"
+
+    # 3) Legend/template marker-post lines must not trigger pig/valve splits
+    assert classify_feature_text("LM-.... ....+.......... ............ ............ M-5 2+000. PİG") is None
+    assert classify_feature_text("LM-.... ....+.......... M-6 2+500. VANA") is None
+
+    # 4) Outlier sanitizer strips bogus KP (990+002) and elevation (0.0 / 2002.0) points
+    pts = [
+        ElevationPoint(kp_m=4000.0 + i * 200.0, ground_elev_m=100.0 + i * 2.0, source_file="x.pdf")
+        for i in range(10)
+    ]
+    pts.extend([
+        ElevationPoint(kp_m=4100.0, ground_elev_m=0.0, source_file="x.pdf"),
+        ElevationPoint(kp_m=4500.0, ground_elev_m=2002.0, source_file="x.pdf"),
+        ElevationPoint(kp_m=990002.0, ground_elev_m=110.0, source_file="x.pdf"),
+    ])
+    cleaned, san_warns = sanitize_profile_points(pts, "x.pdf")
+    assert san_warns
+    assert max(p.kp_m for p in cleaned) < 10_000.0
+    assert min(p.ground_elev_m for p in cleaned) >= 90.0
+    assert max(p.ground_elev_m for p in cleaned) <= 130.0
+
+    # 5) Zero-handle DXF sanitization allows ezdxf to read converted DXF cleanly
+    doc = ezdxf.new("R2010")
+    doc.modelspace().add_line((0, 0), (10, 0))
+    raw_dxf = tmp_path / "zero_handle.dxf"
+    doc.saveas(str(raw_dxf))
+    dxf_lines = raw_dxf.read_text(encoding="latin-1").splitlines()
+    # Inject an entity handle '0'
+    for idx in range(0, len(dxf_lines) - 1, 2):
+        if dxf_lines[idx].strip() == "5" and dxf_lines[idx + 1].strip() not in ("", "0"):
+            dxf_lines[idx + 1] = "0"
+            break
+    raw_dxf.write_text("\n".join(dxf_lines) + "\n", encoding="latin-1")
+    fixed_dxf = _sanitize_dxf_zero_handles(raw_dxf)
+    reloaded = ezdxf.readfile(str(fixed_dxf))
+    assert len(list(reloaded.modelspace())) == 1
+
+
+
 
 
 

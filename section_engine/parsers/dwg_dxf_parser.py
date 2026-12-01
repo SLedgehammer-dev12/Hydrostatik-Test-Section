@@ -32,9 +32,11 @@ from .common import (
     WT_PATTERN,
     ParsedSheet,
     classify_feature_text,
+    deduplicate_features,
     extract_od_mm_from_lines,
     infer_smys_from_grade,
     is_interdistance_or_depth_band,
+    normalize_turkish_mojibake,
     parse_kp_to_m,
     parse_number,
 )
@@ -232,13 +234,42 @@ def _convert_dwg_to_dxf(dwg_path: Path, tmp_dir: Path, *, minimal: bool = False)
     return out_dxf
 
 
+def _sanitize_dxf_zero_handles(dxf_path: Path) -> Path:
+    """Replace invalid handle '0' (group code 5 or 105) produced by dwg2dxf so ezdxf can load the file."""
+    raw_lines = dxf_path.read_text(encoding="latin-1", errors="replace").splitlines()
+    next_handle = 0xF000000
+    changed = False
+    for i in range(0, len(raw_lines) - 1, 2):
+        code = raw_lines[i].strip()
+        if code in ("5", "105") and raw_lines[i + 1].strip() == "0":
+            raw_lines[i + 1] = f"{next_handle:X}"
+            next_handle += 1
+            changed = True
+    if not changed:
+        return dxf_path
+    sanitized = dxf_path.with_name(f"{dxf_path.stem}.sanitized.dxf")
+    sanitized.write_text("\n".join(raw_lines) + "\n", encoding="latin-1")
+    return sanitized
+
+
 def _read_dxf_document(dxf_path: Path):
-    """Read DXF with normal loader first and fall back to ezdxf.recover on minor structural flaws."""
+    """Read DXF with normal loader first and fall back to ezdxf.recover and zero-handle sanitization."""
     try:
         return ezdxf.readfile(str(dxf_path))
-    except (ezdxf.DXFError, ValueError):
-        doc, _ = recover.readfile(str(dxf_path))
-        return doc
+    except (ezdxf.DXFError, ValueError) as exc:
+        try:
+            doc, _ = recover.readfile(str(dxf_path))
+            return doc
+        except (ezdxf.DXFError, ValueError) as rec_exc:
+            if "Invalid handle 0" in str(exc) or "Invalid handle 0" in str(rec_exc):
+                sanitized_path = _sanitize_dxf_zero_handles(dxf_path)
+                if sanitized_path != dxf_path:
+                    try:
+                        return ezdxf.readfile(str(sanitized_path))
+                    except (ezdxf.DXFError, ValueError):
+                        doc, _ = recover.readfile(str(sanitized_path))
+                        return doc
+            raise
 
 
 def _extract_texts(msp) -> list[tuple[str, float, float, str]]:
@@ -883,7 +914,6 @@ def _parse_botas_profile_bands(
     # Extract special features & water sources (excluding legend / cover / antet layers)
     features: list[SpecialFeature] = []
     water_sources: list[WaterSourcePoint] = []
-    seen_feat: set[tuple[int, str]] = set()
     class_zones: list[LocationClassZone] = []
 
     for space_texts, mappers in space_mappers:
@@ -895,29 +925,34 @@ def _parse_botas_profile_bands(
             if cls_info is not None:
                 ftype, force_split, forbid_header = cls_info
                 kp_m = round(_map_x_across_strips(x, y, mappers, min_kp, max_kp), 1)
-                key = (int(kp_m // 20), ftype)
-                if key not in seen_feat:
-                    seen_feat.add(key)
-                    half_w = 15.0 if ftype not in {"pig_station", "valve_station"} else 0.0
-                    features.append(
-                        SpecialFeature(
-                            kp_start_m=round(max(min_kp, kp_m - half_w), 1),
-                            kp_end_m=round(min(max_kp, kp_m + half_w), 1),
-                            feature_type=ftype,
-                            name=t.replace("_", " ").strip()[:60],
-                            force_split=force_split,
-                            forbid_header=forbid_header,
-                            confidence=0.85,
+                if ftype in {"pig_station", "valve_station"} and (
+                    abs(kp_m - min_kp) <= 5.0 or abs(kp_m - max_kp) <= 5.0
+                ):
+                    t_up = t.upper()
+                    if KP_PATTERN.search(t) is None or any(
+                        dw in t_up for dw in ("YÖNÜ", "YONU", "YON", "İSTİKAMET", "ISTIKAMET", "TARAF")
+                    ):
+                        force_split = False
+                half_w = 15.0 if ftype not in {"pig_station", "valve_station"} else 0.0
+                features.append(
+                    SpecialFeature(
+                        kp_start_m=round(max(min_kp, kp_m - half_w), 1),
+                        kp_end_m=round(min(max_kp, kp_m + half_w), 1),
+                        feature_type=ftype,
+                        name=t.replace("_", " ").strip()[:60],
+                        force_split=force_split,
+                        forbid_header=forbid_header,
+                        confidence=0.85,
+                    )
+                )
+                if ftype == "wet_stream":
+                    water_sources.append(
+                        WaterSourcePoint(
+                            kp_m=kp_m,
+                            name=f"{t.replace('_', ' ').strip()[:40]} (Su Kaynağı Adayı)",
+                            has_road_access=True,
                         )
                     )
-                    if ftype == "wet_stream":
-                        water_sources.append(
-                            WaterSourcePoint(
-                                kp_m=kp_m,
-                                name=f"{t.replace('_', ' ').strip()[:40]} (Su Kaynağı Adayı)",
-                                has_road_access=True,
-                            )
-                        )
             if ("SINIF" in nl or "CLASS" in t.upper()) and "TABLO" not in nl:
                 m_cls = CLASS_PATTERN.search(t)
                 if m_cls:
@@ -935,26 +970,33 @@ def _parse_botas_profile_bands(
                             )
                         )
 
+    features = deduplicate_features(features, kp_tol_m=45.0)
+
     # Extract metadata (OD, SMYS, Grade, Design Pressure) across all Model + PaperSpace texts
     od_mm = _extract_od_from_texts(all_texts)
     smys_mpa = None
-    grade = None
+    grade_counts: dict[str, int] = {}
     design_p = None
 
-    for _, _, _, t in all_texts:
+    for _, _, _, raw_t in all_texts:
+        t = normalize_turkish_mojibake(raw_t)
         if smys_mpa is None:
             m = SMYS_PATTERN.search(t)
             if m:
                 smys_mpa = parse_number(m.group(1))
-        if grade is None:
-            m = GRADE_PATTERN.search(t)
-            if m:
-                grade = m.group(1).upper()
+        for m in GRADE_PATTERN.finditer(t):
+            g_norm = re.sub(r"\s+", " ", m.group(1).upper()).strip()
+            grade_counts[g_norm] = grade_counts.get(g_norm, 0) + 1
         if design_p is None:
             m = DESIGN_P_PATTERN.search(t)
             if m:
                 design_p = parse_number(m.group(1))
 
+    grade = (
+        max(grade_counts, key=lambda g: (grade_counts[g], "API" in g, len(g)))
+        if grade_counts
+        else None
+    )
     if smys_mpa is None and grade is not None:
         smys_mpa = infer_smys_from_grade(grade)
 
@@ -1025,7 +1067,44 @@ def _parse_generic_dxf(
     points: list[ElevationPoint] = []
     warnings: list[str] = []
 
-    if len(best_poly) >= 2:
+    all_txt_upper = " ".join(normalize_turkish_mojibake(t).upper() for _, _, _, t in all_texts)
+    has_elev_header = any(
+        k in all_txt_upper
+        for k in (
+            "ZEMİN KOTU",
+            "ZEMIN KOTU",
+            "BORU ÜSTÜ",
+            "BORU USTU",
+            "REFERANS YÜKSEKLİK",
+            "REFERANS YUKSEKLIK",
+            "REFERANS YÜKSEKLİĞİ",
+        )
+    )
+    has_non_profile_markers = any(
+        k in all_txt_upper
+        for k in (
+            "YER KONTROL NOKTALARI",
+            "NİRENGİ",
+            "NIRENGI",
+            "VAZİYET PLANI",
+            "VAZIYET PLANI",
+            "KAPAK PAFTASI",
+        )
+    )
+    is_non_profile_sheet = (
+        len(kp_anchors) < 2
+        and not has_elev_header
+        and (
+            has_non_profile_markers
+            or (bool(best_poly) and min(pt[1] for pt in best_poly) > 2000.0 and not re.search(r"\bKOT\b", all_txt_upper))
+        )
+    )
+
+    if is_non_profile_sheet:
+        warnings.append(
+            f"{filename}: Bu CAD paftası boykesit/profil içermiyor (kapak veya yer kontrol noktası paftası olabilir); atlandı."
+        )
+    elif len(best_poly) >= 2:
         if len(kp_anchors) >= 2:
             map_x = _x_to_kp_mapper(kp_anchors)
             for x, y in sorted(best_poly, key=lambda p: p[0]):

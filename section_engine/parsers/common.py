@@ -27,14 +27,19 @@ OD_PATTERN = re.compile(
 SMYS_PATTERN = re.compile(r"(?i)smys\s*[:=]?\s*(\d{3}(?:[.,]\d+)?)\s*mpa")
 GRADE_PATTERN = re.compile(
     r"(?i)\b("
-    r"API\s*5L\s*(?:PSL\s*[12]\s*)?(?:GR\.?\s*B|GRADE\s*B|B(?=\b)|L\d{3}[A-Z]?|X\d{2}[A-Z]?)"
-    r"|API\s+X\d{2}[A-Z]?"
+    r"API[\s\-]*5L\s*(?:PSL\s*[12]\s*)?(?:GR\.?\s*B|GRADE\s*B|B(?=\b)|L\s*\d{3}[A-Z]?|X\s*\d{2}[A-Z]?)"
+    r"|API[\s\-]+X\s*\d{2}[A-Z]?"
     r"|X(?:42|46|52|56|60|65|70|80)[A-Z]?"
     r"|L(?:245|290|320|360|390|415|450|485|555)[A-Z]?"
     r")\b"
 )
-DESIGN_P_PATTERN = re.compile(r"(?i)(?:dizayn|design|işletme|operating)\s*(?:bas[ıi]nc[ıi]|pressure|p)\s*[:=]?\s*(\d{1,3}(?:[.,]\d+)?)\s*bar")
-CLASS_PATTERN = re.compile(r"(?i)class\s*([1-4])(?:\s*[&,/]\s*([1-4]))?")
+DESIGN_P_PATTERN = re.compile(
+    r"(?i)(?:\b(?:dizayn|tasar[ıi]m|design|[ıi][şs]letme|operating)\s*(?:bas[ıi]nc[ıi]|pressure|p)|(?:maop|mop|dp))"
+    r"\s*[:=]?\s*(\d{1,3}(?:[.,]\d+)?)\s*bar(?:g)?\b"
+)
+CLASS_PATTERN = re.compile(
+    r"(?i)(?:\bclass|\b(?:lokasyon|b[öo]lge|hat|tasar[ıi]m|location)\s*s[ıi]n[ıi]f[ıi]?)\s*[:=\-]?\s*([1-4])(?:\s*[&,/]\s*([1-4]))?\b"
+)
 
 INCH_TO_MM: dict[int, float] = {
     4: 114.3,
@@ -95,16 +100,57 @@ _OD_PIPELINE_INCH_RE = re.compile(
 
 
 def infer_smys_from_grade(grade: str | None) -> float | None:
-    """Map API 5L / ISO 3183 steel grade strings (e.g. 'API 5L X46', 'API X65M', 'Gr.B') to SMYS (MPa)."""
+    """Map API 5L / ISO 3183 steel grade strings (e.g. 'API-5L X 46', 'API X65M', 'Gr.B') to SMYS (MPa)."""
     if not grade:
         return None
-    up = grade.upper()
+    up = re.sub(r"\b([XL])\s+(\d{2,3})([A-Z]?)\b", r"\1\2\3", grade.upper())
     m_xl = re.search(r"\b([XL]\d{2,3})[A-Z]?\b", up)
     if m_xl:
         return API_5L_GRADE_SMYS_MPA.get(m_xl.group(1))
     if re.search(r"\b(?:GR\.?\s*B|GRADE\s*B|PSL\s*[12]\s*B|5L\s*B)\b", up) or up.strip() == "B":
         return API_5L_GRADE_SMYS_MPA["B"]
     return None
+
+
+_MOJIBAKE_TRANS = str.maketrans(
+    {
+        "Ý": "İ",
+        "ý": "ı",
+        "Þ": "Ş",
+        "þ": "ş",
+        "Ð": "Ğ",
+        "ð": "ğ",
+    }
+)
+
+
+def normalize_turkish_mojibake(text: str) -> str:
+    """Repair legacy AutoCAD / Win-1254 Turkish font mojibake inside extracted PDF text."""
+    if not text:
+        return ""
+    fixed = text.translate(_MOJIBAKE_TRANS)
+    # Em-dash and dot-above glyphs embedded inside words in legacy Turkish CAD SHX/TTF fonts
+    fixed = re.sub(
+        r"(?<=[A-ZÇĞİÖŞÜ])—(?=[A-ZÇĞİÖŞÜ])",
+        "Ğ",
+        fixed,
+    )
+    fixed = re.sub(
+        r"(?<=[A-Za-zÇĞİÖŞÜçğıöşü])—(?=[A-Za-zÇĞİÖŞÜçğıöşü])",
+        "ğ",
+        fixed,
+    )
+    fixed = re.sub(
+        r"(?<=[A-ZÇĞİÖŞÜ])˙(?=[A-ZÇĞİÖŞÜ])",
+        "Ç",
+        fixed,
+    )
+    fixed = re.sub(
+        r"(?<=[A-Za-zÇĞİÖŞÜçğıöşü])˙(?=[A-Za-zÇĞİÖŞÜçğıöşü])",
+        "ç",
+        fixed,
+    )
+    return fixed
 
 
 def extract_od_mm_from_lines(lines: list[str]) -> float | None:
@@ -214,9 +260,15 @@ def parse_kp_to_m(raw: str) -> float | None:
 
 def classify_feature_text(text: str) -> tuple[FeatureType, bool, bool] | None:
     """Classify a CAD/PDF feature label using word-boundary regexes to avoid substring false positives."""
+    if not text:
+        return None
+    if re.search(r"\.{4,}|\blm\s*-\s*\.{2,}", text, re.I):
+        return None
     low = text.replace("İ", "i").replace("I", "ı").lower().replace("\u0307", "")
     low = re.sub(r"[_\-\u2010\u2011]+", " ", low).strip()
     if not low:
+        return None
+    if re.search(r"\b(?:lejant|semboller|legend)\b", low):
         return None
     if re.search(r"\b(?:pig|launcher|receiver|pig istasyon\w*)\b", low):
         return ("pig_station", True, False)
@@ -235,6 +287,128 @@ def classify_feature_text(text: str) -> tuple[FeatureType, bool, bool] | None:
     if re.search(r"\b(?:toprak yol|road|yol|yolu|bot typ pl 20)\b", low):
         return ("road", False, True)
     return None
+
+
+def deduplicate_features(
+    features: list[SpecialFeature], kp_tol_m: float = 45.0
+) -> list[SpecialFeature]:
+    """Merge duplicate same-type feature detections lying within `kp_tol_m` along the pipeline."""
+    if len(features) <= 1:
+        return list(features)
+    ordered = sorted(
+        features,
+        key=lambda f: (
+            0.5 * (f.kp_start_m + f.kp_end_m),
+            -(1 if KP_PATTERN.search(f.name) else 0),
+            -f.confidence,
+            -len(f.name),
+        ),
+    )
+    merged: list[SpecialFeature] = []
+    for feat in ordered:
+        mid = 0.5 * (feat.kp_start_m + feat.kp_end_m)
+        match_idx = None
+        for idx, existing in enumerate(merged):
+            if existing.feature_type != feat.feature_type:
+                continue
+            ex_mid = 0.5 * (existing.kp_start_m + existing.kp_end_m)
+            if abs(mid - ex_mid) <= kp_tol_m:
+                match_idx = idx
+                break
+        if match_idx is None:
+            merged.append(feat)
+            continue
+        cur = merged[match_idx]
+        cur_has_kp = bool(KP_PATTERN.search(cur.name))
+        new_has_kp = bool(KP_PATTERN.search(feat.name))
+        prefer_new = (new_has_kp and not cur_has_kp) or (
+            new_has_kp == cur_has_kp and (feat.confidence, len(feat.name)) > (cur.confidence, len(cur.name))
+        )
+        winner = feat if prefer_new else cur
+        loser = cur if prefer_new else feat
+        merged[match_idx] = SpecialFeature(
+            kp_start_m=round(min(cur.kp_start_m, feat.kp_start_m), 1),
+            kp_end_m=round(max(cur.kp_end_m, feat.kp_end_m), 1),
+            feature_type=winner.feature_type,
+            name=winner.name,
+            typical_ref=winner.typical_ref or loser.typical_ref,
+            force_split=winner.force_split if (winner.force_split == loser.force_split) else (winner.force_split or loser.force_split),
+            forbid_header=winner.forbid_header or loser.forbid_header,
+            isolate_pretest=winner.isolate_pretest or loser.isolate_pretest,
+            confidence=max(cur.confidence, feat.confidence),
+        )
+    return merged
+
+
+def sanitize_profile_points(
+    points: list[ElevationPoint], filename: str
+) -> tuple[list[ElevationPoint], list[str]]:
+    """Remove gross OCR/fallback KP and elevation outliers while preserving legitimate terrain relief."""
+    if not points:
+        return ([], [])
+    pts = sorted(points, key=lambda p: p.kp_m)
+    warnings: list[str] = []
+    dropped_kp = 0
+    dropped_elev = 0
+
+    if len(pts) >= 6 and (pts[-1].kp_m - pts[0].kp_m) > 30_000.0:
+        # Keep the dominant 25 km cluster when stray coordinates/numbers inject phantom KPs (e.g. 990+002)
+        kps = [p.kp_m for p in pts]
+        best_range: tuple[int, float, float] = (0, kps[0], kps[-1])
+        j = 0
+        for i in range(len(kps)):
+            while j < len(kps) and kps[j] - kps[i] <= 25_000.0:
+                j += 1
+            cnt = j - i
+            if cnt > best_range[0]:
+                best_range = (cnt, kps[i] - 500.0, kps[j - 1] + 500.0)
+        if best_range[0] >= max(5, int(len(pts) * 0.55)):
+            filtered = [p for p in pts if best_range[1] <= p.kp_m <= best_range[2]]
+            dropped_kp = len(pts) - len(filtered)
+            pts = filtered
+
+    if len(pts) >= 6:
+        elevs = sorted(p.ground_elev_m for p in pts)
+        n = len(elevs)
+        med_e = elevs[n // 2]
+        q1_e = elevs[n // 4]
+        q3_e = elevs[(3 * n) // 4]
+        iqr_e = max(1.0, q3_e - q1_e)
+        max_dev = max(250.0, 4.0 * iqr_e)
+        elev_filtered: list[ElevationPoint] = []
+        for p in pts:
+            if abs(p.ground_elev_m) < 1e-6 and med_e > 20.0:
+                dropped_elev += 1
+                continue
+            if abs(p.ground_elev_m - med_e) > max_dev:
+                dropped_elev += 1
+                continue
+            elev_filtered.append(p)
+        if len(elev_filtered) >= 3:
+            pts = elev_filtered
+
+    if len(pts) >= 5:
+        keep_mask = [True] * len(pts)
+        for i in range(1, len(pts) - 1):
+            dx1 = pts[i].kp_m - pts[i - 1].kp_m
+            dx2 = pts[i + 1].kp_m - pts[i].kp_m
+            if dx1 > 15.0 and dx2 > 15.0:
+                s1 = (pts[i].ground_elev_m - pts[i - 1].ground_elev_m) / dx1
+                s2 = (pts[i + 1].ground_elev_m - pts[i].ground_elev_m) / dx2
+                if abs(s1) > 1.5 and abs(s2) > 1.5 and (s1 * s2) < 0.0:
+                    keep_mask[i] = False
+                    dropped_elev += 1
+        pts = [p for p, keep in zip(pts, keep_mask) if keep]
+
+    for p in pts:
+        if p.pipe_elev_m is not None and abs(p.pipe_elev_m - p.ground_elev_m) > 50.0:
+            p.pipe_elev_m = None
+
+    if dropped_kp or dropped_elev:
+        warnings.append(
+            f"{filename}: Aykırı değer filtresi {dropped_kp} hatalı KP ve {dropped_elev} hatalı kot noktasını temizledi."
+        )
+    return (pts, warnings)
 
 
 @dataclass

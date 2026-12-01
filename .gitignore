@@ -21,3 +21,6 @@ bundled_bin/
 skills/
 .agents/
 .opencode/
+
+# Local test sheets (real BOTAŞ drawings / PDFs)
+test_sheets/

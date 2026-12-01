@@ -61,7 +61,18 @@ def detect_turkey_location_from_text(text: str) -> dict | None:
     Prioritizes province context so duplicate district names (e.g. İzmir/Kemalpaşa vs Artvin/Kemalpaşa)
     resolve to the right province, and flags ambiguities when no province is mentioned.
     """
-    norm_text = _tr_norm(text or "")
+    raw_norm = _tr_norm(text or "")
+    if not raw_norm:
+        return None
+    # Strip BOTAŞ/engineering document discipline tokens (e.g. '-SUR-' = Survey, not Diyarbakır/Sur)
+    norm_text = re.sub(
+        r"(?<=[\-_])(?:bte|ngtl|sur|cvl|ppl|dwg|als|mrs)(?=[\-_])"
+        r"|(?:^|(?<=[\s\-_]))(?:bte|ngtl|cvl|ppl|dwg)(?=[\-_])"
+        r"|(?:^|(?<=[\s\-_]))sur(?=[\-_](?:ppl|dwg|cvl|als|0\d))",
+        " ",
+        raw_norm,
+    )
+    norm_text = re.sub(r"\s+", " ", norm_text).strip()
     if not norm_text:
         return None
 
