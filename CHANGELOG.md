@@ -2,6 +2,13 @@
 
 Bu projedeki önemli değişiklikler [Semantic Versioning](https://semver.org/lang/tr/) kurallarına göre aşağıda belgelenir.
 
+## [1.3.0] - 2026-12-03
+
+### Eklendi ve İyileştirildi
+- **Otomatik Sayfa Yönü Düzeltme (`0° / 90° / 180° / 270°`):** Yan veya ters taranmış PDF paftaları ve raster görselleri (`PNG/JPG/TIFF`) okuma öncesi otomatik olarak dik açıya çevirme.
+- **Grafiksel Hidrostatik Test Aktivitesi Profili OCR & Eğri Sayısallaştırma:** `HİDROSTATİK TEST AKTİVİTESİ PROFİLİ SECTION N` şablonları için `EM`/`YM` ayrımı, `Hs`/`Hmax`/`Hmin`/`He` çağrı blokları ve eksik etiketlerde hedefli `2×` ROI kurtarma, `ΣL == end_EM - start_EM` matematiksel kapanışlı ve `2,5×` çok açılı et kalınlığı (WT) şeridi çıkarımı, düşey taramalı poligon üzerinden morfolojik kalibrasyonlu sürekli profil eğrisi sayısallaştırma ve çok sayfalı sınır KP / WT / geçiş tekilleştirme.
+- **Sulama Kanalı ve Türkçe Ekli Kanal Sınıflandırması:** `Sulama kanalı` (`wet_stream` + su kaynağı) ve Türkçe ekli kanal ifadelerinin (`kanal\w*`) özel geçiş olarak tanınması.
+
 ## [1.2.3] - 2026-12-03
 
 ### Düzeltildi ve İyileştirildi
