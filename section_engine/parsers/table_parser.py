@@ -23,7 +23,9 @@ def _norm_header(header: str) -> str:
 
 def _match_column(header: str) -> str | None:
     h = _norm_header(header)
-    if any(k in h for k in ["kp", "km", "zincir", "mesafe", "chainage", "station"]):
+    if re.search(r"\bara\b|\bara\s*mesafe", h) and "kp" not in h and "km" not in h:
+        return None
+    if any(k in h for k in ["kp", "km", "zincir", "mesafe", "chainage", "station", "slope", "boru boyu"]) or re.search(r"\b(?:em|ym)\b", h):
         return "kp"
     if any(k in h for k in ["boru kot", "pipe elev", "boru_kot", "boru üst", "pipe_elev"]):
         return "pipe_elev"
@@ -38,6 +40,19 @@ def _match_column(header: str) -> str | None:
     if any(k in h for k in ["su kayna", "su_kayna", "water", "kaynak", "dere"]):
         return "water"
     return None
+
+
+def _kp_header_priority(header: str) -> int:
+    """Rank KP columns: inclined length (EĞİK MESAFE / EM) > generic KP/KM > horizontal (YATAY / YM)."""
+    h = _norm_header(header)
+    if (
+        any(k in h for k in ("eğik", "egik", "slope", "boru boyu"))
+        or re.search(r"\bem\b", h)
+    ) and "ara" not in h:
+        return 3
+    if any(k in h for k in ("yatay", "horizontal")) or re.search(r"\bym\b", h):
+        return 1
+    return 2
 
 
 def _read_text_with_fallbacks(path: Path) -> str:
@@ -84,15 +99,20 @@ def _parse_rows(rows: list[list[object]], filename: str) -> ParsedSheet:
     for idx, row in enumerate(rows[:15]):
         candidate: dict[str, int] = {}
         kp_txt = ""
+        kp_score = -1
         for c_i, cell in enumerate(row):
             if cell is None:
                 continue
             raw_cell = str(cell)
             key = _match_column(raw_cell)
-            if key and key not in candidate:
-                candidate[key] = c_i
-                if key == "kp":
+            if key == "kp":
+                score = _kp_header_priority(raw_cell)
+                if score > kp_score:
+                    candidate["kp"] = c_i
                     kp_txt = raw_cell
+                    kp_score = score
+            elif key and key not in candidate:
+                candidate[key] = c_i
         if "kp" in candidate and ("ground_elev" in candidate or "pipe_elev" in candidate):
             header_idx = idx
             col_map = candidate

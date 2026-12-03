@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import pathlib
 
+import pytest
 from fastapi.testclient import TestClient
 
 from backend.main import MAX_UPLOAD_FILES, app
@@ -244,6 +246,120 @@ def test_project_crud_revisions_bundle_and_autosave_api(monkeypatch, tmp_path):
     # Delete & 404 check
     assert client.delete(f"/api/projects/{pid}").status_code == 200
     assert client.get(f"/api/projects/{pid}").status_code == 404
+
+
+def test_audit_endpoints_export_and_project_persistence(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("HYDROSECTION_DB_PATH", str(tmp_path / "audit_projects.db"))
+    client = TestClient(app)
+
+    # 1) Parse multiple section CSV sheets into separate ExistingSectionInput items
+    csv_a = "KP;Kot;ET KALINLIGI\n0+000;1900.0;6.4\n1+000;1960.0;6.4\n2+000;1910.0;5.2\n"
+    csv_b = "KP;Kot;ET KALINLIGI\n2+000;1910.0;5.2\n3+500;1880.0;5.2\n4+000;1905.0;5.2\n"
+    resp_parse = client.post(
+        "/api/audit/parse-sections",
+        files=[
+            ("files", ("sec_01.csv", csv_a.encode("utf-8"), "text/csv")),
+            ("files", ("sec_02.csv", csv_b.encode("utf-8"), "text/csv")),
+        ],
+    )
+    assert resp_parse.status_code == 200
+    parsed = resp_parse.json()
+    assert len(parsed["sections"]) == 2
+    assert parsed["sections"][0]["start_kp_m"] == pytest.approx(0.0)
+    assert parsed["sections"][0]["end_kp_m"] == pytest.approx(2000.0)
+    assert parsed["sections"][0]["hmax_m"] == pytest.approx(1960.0)
+    assert parsed["sections"][1]["hmin_m"] == pytest.approx(1880.0)
+
+    # 2) Save draft audit project (even before evaluating) with custom project name
+    draft_save = client.post(
+        "/api/projects",
+        json={
+            "name": "Hizan Mevcut Kontrol Rev0",
+            "note": "İlk manuel giriş",
+            "payload": {
+                "workspaceMode": "audit",
+                "projectName": "Hizan Mevcut Kontrol Rev0",
+                "auditPipeSpec": {
+                    "od_mm": 273.1,
+                    "default_wall_thickness_mm": 5.2,
+                    "smys_mpa": 290.0,
+                    "material_grade": "API 5L X42",
+                    "design_pressure_bar": 75.0,
+                    "default_location_class": 1,
+                },
+                "auditSections": parsed["sections"],
+            },
+        },
+    )
+    assert draft_save.status_code == 200
+    proj_id = draft_save.json()["id"]
+    assert draft_save.json()["section_count"] == 2
+
+    # 3) Evaluate existing sections (including one fully manual 6-value override section)
+    secs_for_eval = parsed["sections"] + [
+        {
+            "section_no": 3,
+            "name": "Manuel Bölüm 3",
+            "source_file": "manuel",
+            "start_kp_m": 6000.0,
+            "end_kp_m": 7200.0,
+            "hs_m": 1820.0,
+            "he_m": 1790.0,
+            "hmax_m": 1850.0,
+            "hmin_m": 1785.0,
+            "manual_override": True,
+        }
+    ]
+    eval_resp = client.post(
+        "/api/audit/evaluate",
+        json={
+            "project_name": "Hizan Mevcut Kontrol Rev0",
+            "od_mm": 273.1,
+            "default_wall_thickness_mm": 5.2,
+            "smys_mpa": 290.0,
+            "material_grade": "API 5L X42",
+            "design_pressure_bar": 75.0,
+            "default_location_class": 1,
+            "sections": secs_for_eval,
+        },
+    )
+    assert eval_resp.status_code == 200
+    eval_data = eval_resp.json()
+    assert eval_data["plan"]["section_count"] == 3
+    assert eval_data["plan"]["sections"][2]["section_name"] == "Manuel Bölüm 3"
+    assert eval_data["plan"]["sections"][2]["p_min_bar"] == pytest.approx(75.0 * 1.25, abs=0.05)
+
+    # 4) Existing report exporters (Excel & Detailed Corporate PDF Report) work directly on audit outputs
+    xl_resp = client.post("/api/export/excel", json=eval_data)
+    assert xl_resp.status_code == 200
+    assert len(xl_resp.content) > 4000
+
+    pdf_resp = client.post("/api/export/detailed-report", json=eval_data)
+    assert pdf_resp.status_code == 200
+    assert pdf_resp.content[:4] == b"%PDF"
+
+    # 5) Save revision 2 with evaluated plan and reload roundtrip
+    rev2 = client.post(
+        "/api/projects",
+        json={
+            "project_id": proj_id,
+            "name": "Hizan Mevcut Kontrol Son",
+            "note": "Kontrol tamamlandı",
+            "payload": {
+                "workspaceMode": "audit",
+                "projectName": "Hizan Mevcut Kontrol Son",
+                "auditSections": secs_for_eval,
+                "profile": eval_data["profile"],
+                "plan": eval_data["plan"],
+            },
+        },
+    )
+    assert rev2.status_code == 200
+    assert rev2.json()["revision_no"] == 2
+    loaded = client.get(f"/api/projects/{proj_id}").json()
+    assert loaded["name"] == "Hizan Mevcut Kontrol Son"
+    assert loaded["payload"]["workspaceMode"] == "audit"
+    assert len(loaded["payload"]["auditSections"]) == 3
 
 
 

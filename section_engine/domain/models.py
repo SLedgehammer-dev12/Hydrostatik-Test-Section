@@ -197,6 +197,7 @@ class ProbeLocation(BaseModel):
 
 class TestSectionResult(BaseModel):
     section_no: int
+    section_name: str = ""
     label: str
     start_kp_m: float
     end_kp_m: float
@@ -259,3 +260,25 @@ class SectioningPlanResult(BaseModel):
     policy: SectioningPolicy
     net_water_demand_m3: float = 0.0
     cascade_reusable_m3: float = 0.0
+
+
+class ExistingSectionInput(BaseModel):
+    section_no: int = 1
+    name: str = ""
+    source_file: str = "manuel"
+    start_kp_m: float
+    end_kp_m: float
+    hs_m: float
+    he_m: float
+    hmax_m: float
+    hmin_m: float
+    hmax_kp_m: float | None = None
+    hmin_kp_m: float | None = None
+    location_class: int | None = Field(default=None, ge=1, le=4)
+    wt_segments: list[WallThicknessSegment] = Field(default_factory=list)
+    points: list[ElevationPoint] = Field(default_factory=list)
+    features: list[SpecialFeature] = Field(default_factory=list)
+    water_sources: list[WaterSourcePoint] = Field(default_factory=list)
+    confidence: float = 1.0
+    warnings: list[str] = Field(default_factory=list)
+    manual_override: bool = False

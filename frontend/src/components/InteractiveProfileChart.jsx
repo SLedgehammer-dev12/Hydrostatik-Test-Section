@@ -17,6 +17,7 @@ export default function InteractiveProfileChart({
   hoveredKp = null,
   onHoverKp = null,
   busy,
+  readOnly = false,
 }) {
   const svgRef = useRef(null);
   const [draggingIdx, setDraggingIdx] = useState(null);
@@ -194,33 +195,37 @@ export default function InteractiveProfileChart({
         <div>
           <h2>KP–kot kesiti ve basınç zarfı</h2>
           <p className="muted" style={{ marginBottom: 0 }}>
-            Sınırları sürükleyin veya seçili sınırı klavye ok tuşlarıyla (±10 m, Shift+Ok: ±100 m) hassas kaydırın.
+            {readOnly
+              ? 'Mevcut test bölümlerinin kot profili ve NGTL 5007 basınç zarfı görünümü. Detay için bir bölüme tıklayın.'
+              : 'Sınırları sürükleyin veya seçili sınırı klavye ok tuşlarıyla (±10 m, Shift+Ok: ±100 m) hassas kaydırın.'}
           </p>
         </div>
-        <div className="toolbar">
-          <button
-            type="button"
-            className={`btn btn-sm ${addMode ? 'btn-accent' : 'btn-outline'}`}
-            onClick={() => setAddMode((v) => !v)}
-            disabled={busy}
-          >
-            <Plus size={14} />
-            {addMode ? 'Kesit Üzerine Tıklayın...' : 'Grafikten Sınır Ekle'}
-          </button>
-          <button
-            type="button"
-            className="btn btn-primary btn-sm"
-            onClick={onReoptimizeRemaining}
-            disabled={busy}
-          >
-            <RefreshCw size={13} />
-            {busy ? 'Hesaplanıyor...' : 'Serbest Sınırları Yeniden Hesapla'}
-          </button>
-        </div>
+        {!readOnly && (
+          <div className="toolbar">
+            <button
+              type="button"
+              className={`btn btn-sm ${addMode ? 'btn-accent' : 'btn-outline'}`}
+              onClick={() => setAddMode((v) => !v)}
+              disabled={busy}
+            >
+              <Plus size={14} />
+              {addMode ? 'Kesit Üzerine Tıklayın...' : 'Grafikten Sınır Ekle'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={onReoptimizeRemaining}
+              disabled={busy}
+            >
+              <RefreshCw size={13} />
+              {busy ? 'Hesaplanıyor...' : 'Serbest Sınırları Yeniden Hesapla'}
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Manual exact KP split & section range entry */}
-      <div className="manual-split-bar">
+      {!readOnly && <div className="manual-split-bar">
         <form className="manual-split-group" onSubmit={handleManualSplitSubmit}>
           <input
             type="text"
@@ -255,7 +260,7 @@ export default function InteractiveProfileChart({
           </button>
         </form>
 
-        {activeInnerIdx !== null && (
+        {!readOnly && activeInnerIdx !== null && (
           <div className="preset-row" style={{ marginLeft: 'auto' }}>
             <span style={{ fontSize: '0.76rem', color: 'var(--muted)' }}>
               Seçili (<span className="num">{formatKp(splitKps[activeInnerIdx])}</span>):
@@ -274,11 +279,11 @@ export default function InteractiveProfileChart({
             </button>
           </div>
         )}
-      </div>
-      {manualError && <p className="manual-error">{manualError}</p>}
+      </div>}
+      {!readOnly && manualError && <p className="manual-error">{manualError}</p>}
 
       {/* Lock/Delete chip bar for inner boundaries */}
-      {innerSplits.length > 0 && (
+      {!readOnly && innerSplits.length > 0 && (
         <div className="split-chips">
           <span style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--muted)' }}>Bölüm sınırları:</span>
           {innerSplits.map((kp, i) => {
@@ -509,7 +514,7 @@ export default function InteractiveProfileChart({
                   strokeWidth={isEdge ? 1.4 : isSelected ? 2.6 : 2.0}
                   strokeDasharray={isEdge ? '3 3' : isLocked ? undefined : '5 2'}
                 />
-                {!isEdge && (
+                {!readOnly && !isEdge && (
                   <g
                     tabIndex={0}
                     role="slider"

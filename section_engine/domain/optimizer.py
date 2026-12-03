@@ -5,10 +5,14 @@ import math
 from typing import Iterable
 
 from .models import (
+    ElevationPoint,
+    ExistingSectionInput,
+    LocationClassZone,
     PipelineProfile,
     SectioningPlanResult,
     SectioningPolicy,
     TestSectionResult,
+    WallThicknessSegment,
     format_kp,
 )
 from .physics import (
@@ -816,3 +820,214 @@ def evaluate_custom_splits(
         net_water_demand_m3=net_water_demand,
         cascade_reusable_m3=cascade_reusable,
     )
+
+
+def _synthesize_existing_section_points(sec: ExistingSectionInput) -> list[ElevationPoint]:
+    """Build authoritative profile points when manual entry or override is active or curve points are absent."""
+    s_kp = float(sec.start_kp_m)
+    e_kp = float(sec.end_kp_m)
+    span = e_kp - s_kp
+
+    if sec.points and len(sec.points) >= 2 and not sec.manual_override:
+        sorted_pts = sorted(sec.points, key=lambda p: p.kp_m)
+        if (
+            sorted_pts[0].kp_m <= s_kp + 1.0
+            and sorted_pts[-1].kp_m >= e_kp - 1.0
+            and abs(sorted_pts[0].ground_elev_m - sec.hs_m) <= 0.15
+            and abs(sorted_pts[-1].ground_elev_m - sec.he_m) <= 0.15
+            and abs(max(p.ground_elev_m for p in sorted_pts) - sec.hmax_m) <= 0.15
+            and abs(min(p.ground_elev_m for p in sorted_pts) - sec.hmin_m) <= 0.15
+        ):
+            return sorted_pts
+
+    raw_pts: list[tuple[float, float]] = [(s_kp, float(sec.hs_m)), (e_kp, float(sec.he_m))]
+    if sec.hmax_m > max(sec.hs_m, sec.he_m) + 0.01:
+        cand_hmax_kp = sec.hmax_kp_m if sec.hmax_kp_m is not None else (s_kp + 0.35 * span)
+        kp_max = min(e_kp - min(0.5, span * 0.1), max(s_kp + min(0.5, span * 0.1), float(cand_hmax_kp)))
+        raw_pts.append((kp_max, float(sec.hmax_m)))
+    if sec.hmin_m < min(sec.hs_m, sec.he_m) - 0.01:
+        cand_hmin_kp = sec.hmin_kp_m if sec.hmin_kp_m is not None else (s_kp + 0.65 * span)
+        kp_min = min(e_kp - min(0.5, span * 0.1), max(s_kp + min(0.5, span * 0.1), float(cand_hmin_kp)))
+        if any(abs(kp_min - k) <= 0.25 for k, _ in raw_pts):
+            kp_min = min(e_kp - 0.25, s_kp + 0.65 * span)
+        raw_pts.append((kp_min, float(sec.hmin_m)))
+
+    dedup: list[ElevationPoint] = []
+    for k, z in sorted(raw_pts, key=lambda pair: pair[0]):
+        if dedup and abs(k - dedup[-1].kp_m) <= 0.05:
+            continue
+        dedup.append(
+            ElevationPoint(
+                kp_m=round(k, 3),
+                ground_elev_m=round(z, 3),
+                source_file=sec.source_file or "manuel",
+                confidence=round(sec.confidence, 3),
+            )
+        )
+    return dedup
+
+
+def evaluate_existing_sections(
+    pipe_spec: dict[str, object],
+    sections_in: list[ExistingSectionInput],
+    policy: SectioningPolicy | None = None,
+) -> tuple[PipelineProfile, SectioningPlanResult]:
+    """Evaluate pre-defined or manually entered test sections through the NGTL 5007 engine."""
+    if not sections_in:
+        raise ValueError("Kontrol için en az bir test bölümü girilmelidir.")
+    if policy is None:
+        policy = SectioningPolicy()
+
+    project_name = str(pipe_spec.get("project_name") or "Mevcut Bölüm Kontrolü")
+    od_mm = float(pipe_spec.get("od_mm") or 406.4)
+    default_wt_mm = float(pipe_spec.get("default_wall_thickness_mm") or 6.4)
+    smys_mpa = float(pipe_spec.get("smys_mpa") or 415.0)
+    material_grade = str(pipe_spec.get("material_grade") or "API 5L X60")
+    design_p = float(pipe_spec.get("design_pressure_bar") or 75.0)
+    default_cls = int(pipe_spec.get("default_location_class") or 1)
+
+    ordered = sorted(sections_in, key=lambda s: (s.start_kp_m, s.section_no))
+    evaluated_sections: list[TestSectionResult] = []
+    all_points: list[ElevationPoint] = []
+    all_wt_segs: list[WallThicknessSegment] = []
+    all_cls_zones: list[LocationClassZone] = []
+    all_features = []
+    all_waters = []
+    warnings: list[str] = []
+    boundary_kps: list[float] = []
+
+    for idx, sec in enumerate(ordered):
+        sec_label = (sec.name or "").strip() or f"Bölüm {idx + 1}"
+        if sec.end_kp_m <= sec.start_kp_m:
+            raise ValueError(
+                f"{sec_label}: Bitiş KP ({format_kp(sec.end_kp_m)}), başlangıç KP ({format_kp(sec.start_kp_m)}) değerinden büyük olmalıdır."
+            )
+        if sec.hmin_m > min(sec.hs_m, sec.he_m) + 0.05:
+            raise ValueError(
+                f"{sec_label}: Hmin ({sec.hmin_m:.2f} m), Hs ({sec.hs_m:.2f} m) ve He ({sec.he_m:.2f} m) değerlerinden büyük olamaz."
+            )
+        if sec.hmax_m < max(sec.hs_m, sec.he_m) - 0.05:
+            raise ValueError(
+                f"{sec_label}: Hmax ({sec.hmax_m:.2f} m), Hs ({sec.hs_m:.2f} m) ve He ({sec.he_m:.2f} m) değerlerinden küçük olamaz."
+            )
+
+        sec_points = _synthesize_existing_section_points(sec)
+        sec_wt = list(sec.wt_segments)
+        if not sec_wt:
+            sec_wt = [
+                WallThicknessSegment(
+                    start_kp_m=round(sec.start_kp_m, 3),
+                    end_kp_m=round(sec.end_kp_m, 3),
+                    wall_thickness_mm=default_wt_mm,
+                    od_mm=od_mm,
+                    smys_mpa=smys_mpa,
+                    material_grade=material_grade,
+                    confidence=sec.confidence,
+                )
+            ]
+        sec_cls = (
+            [
+                LocationClassZone(
+                    start_kp_m=round(sec.start_kp_m, 3),
+                    end_kp_m=round(sec.end_kp_m, 3),
+                    location_class=sec.location_class,
+                    confidence=1.0,
+                )
+            ]
+            if sec.location_class is not None
+            else []
+        )
+
+        sub_profile = PipelineProfile(
+            project_name=project_name,
+            od_mm=od_mm,
+            default_wall_thickness_mm=default_wt_mm,
+            smys_mpa=smys_mpa,
+            material_grade=material_grade,
+            design_pressure_bar=design_p,
+            default_location_class=sec.location_class or default_cls,
+            points=sec_points,
+            wt_segments=sec_wt,
+            class_zones=sec_cls,
+            features=list(sec.features),
+            water_sources=list(sec.water_sources),
+            warnings=list(sec.warnings),
+        )
+        res = evaluate_section(sub_profile, sec.start_kp_m, sec.end_kp_m, policy, section_no=idx + 1)
+        if sec.name:
+            res = res.model_copy(update={"section_name": sec.name.strip()})
+        evaluated_sections.append(res)
+
+        all_points.extend(sec_points)
+        all_wt_segs.extend(sec_wt)
+        all_cls_zones.extend(sec_cls)
+        all_features.extend(sec.features)
+        all_waters.extend(sec.water_sources)
+        warnings.extend(sec.warnings)
+        if idx == 0:
+            boundary_kps.append(round(sec.start_kp_m, 3))
+        elif abs(sec.start_kp_m - ordered[idx - 1].end_kp_m) > 50.0:
+            boundary_kps.append(round(sec.start_kp_m, 3))
+        boundary_kps.append(round(sec.end_kp_m, 3))
+
+    # Deduplicate points at exact shared boundaries across sequential sections
+    all_points.sort(key=lambda p: (p.kp_m, -p.confidence))
+    dedup_points: list[ElevationPoint] = []
+    for p in all_points:
+        if dedup_points and abs(p.kp_m - dedup_points[-1].kp_m) <= 0.1:
+            continue
+        dedup_points.append(p)
+
+    # Deduplicate overlapping WT segments safely
+    merged_wt: list[WallThicknessSegment] = []
+    for seg in sorted(all_wt_segs, key=lambda s: (s.start_kp_m, s.end_kp_m)):
+        s_kp = seg.start_kp_m
+        if merged_wt and s_kp < merged_wt[-1].end_kp_m - 1e-3:
+            s_kp = merged_wt[-1].end_kp_m
+        if seg.end_kp_m <= s_kp + 1e-3:
+            continue
+        merged_wt.append(seg.model_copy(update={"start_kp_m": round(s_kp, 3)}))
+
+    merged_profile = PipelineProfile(
+        project_name=project_name,
+        od_mm=od_mm,
+        default_wall_thickness_mm=merged_wt[0].wall_thickness_mm if merged_wt else default_wt_mm,
+        smys_mpa=smys_mpa,
+        material_grade=material_grade,
+        design_pressure_bar=design_p,
+        default_location_class=default_cls,
+        points=dedup_points,
+        wt_segments=merged_wt,
+        class_zones=all_cls_zones,
+        features=all_features,
+        water_sources=all_waters,
+        warnings=list(dict.fromkeys(warnings)),
+    )
+
+    total_len = sum(s.length_m for s in evaluated_sections)
+    total_vol = sum(s.volume_m3 for s in evaluated_sections)
+    feasible_all = all(s.feasible for s in evaluated_sections) and len(evaluated_sections) > 0
+    cascade_reusable = 0.0
+    for k in range(len(evaluated_sections) - 1):
+        if abs(evaluated_sections[k + 1].start_kp_m - evaluated_sections[k].end_kp_m) <= 50.0:
+            cascade_reusable += min(evaluated_sections[k].volume_m3, evaluated_sections[k + 1].volume_m3) * 0.8
+    cascade_reusable = round(cascade_reusable, 2)
+    peak_sec_vol = max((s.volume_m3 for s in evaluated_sections), default=0.0)
+    net_water_demand = round(max(total_vol - cascade_reusable, peak_sec_vol), 2)
+
+    plan = SectioningPlanResult(
+        project_name=project_name,
+        total_length_m=round(total_len, 2),
+        total_volume_m3=round(total_vol, 3),
+        section_count=len(evaluated_sections),
+        feasible_all=feasible_all,
+        split_kps=boundary_kps,
+        locked_split_kps=[],
+        forbidden_intervals=[],
+        sections=evaluated_sections,
+        warnings=list(dict.fromkeys(warnings)),
+        policy=policy,
+        net_water_demand_m3=net_water_demand,
+        cascade_reusable_m3=cascade_reusable,
+    )
+    return merged_profile, plan

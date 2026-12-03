@@ -152,7 +152,7 @@ def _filename_kp_range(filename: str) -> tuple[float, float] | None:
 
 
 def _find_best_kp_band(words: list[tuple], filename: str) -> list[tuple[float, float, float]]:
-    """Select the primary horizontal KP row (preferring YATAY MESAFE over EĞİK MESAFE)."""
+    """Select the primary horizontal KP row (preferring EĞİK MESAFE over YATAY MESAFE)."""
     if len(words) < 12:
         return []
 
@@ -205,11 +205,15 @@ def _find_best_kp_band(words: list[tuple], filename: str) -> list[tuple[float, f
         lbl_txt = " ".join(left_labels)
 
         score = 0
-        has_egik = "EĞİK" in lbl_txt or "EGIK" in lbl_txt or "SLOPE" in lbl_txt
-        if "YATAY" in lbl_txt and not has_egik:
+        has_egik = (
+            any(k in lbl_txt for k in ("EĞİK", "EGIK", "EÐIK", "SLOPE", "BORU BOYU"))
+            and "ARA" not in lbl_txt
+        )
+        has_yatay = "YATAY" in lbl_txt and not has_egik
+        if has_egik:
             score += 1000
-        elif has_egik:
-            score -= 1000
+        elif has_yatay:
+            score -= 200
         if fn_range is not None:
             if abs(kp_clean[0][2] - fn_range[0]) <= 200.0 and abs(kp_clean[-1][2] - fn_range[1]) <= 250.0:
                 score += 200
@@ -1254,3 +1258,56 @@ def parse_pdf_file(file_path: str | Path, original_name: str | None = None) -> P
         confidence=confidence,
         warnings=warnings,
     )
+
+
+def parse_pdf_to_section_sheets(
+    file_path: str | Path, original_name: str | None = None
+) -> list[ParsedSheet]:
+    """
+    Parse a PDF into per-section ParsedSheets when the PDF contains multiple
+    scanned Hydrostatic Test Section Profile pages; otherwise return [parse_pdf_file(...)].
+    """
+    path = Path(file_path)
+    filename = original_name or path.name
+    if run_offline_ocr_tokens is not _DEFAULT_OCR_TOKENS_FN or run_offline_ocr_on_image_bytes is not _DEFAULT_OCR_TEXT_FN:
+        return [parse_pdf_file(path, original_name=original_name)]
+
+    section_sheets: list[ParsedSheet] = []
+    with fitz.open(str(path)) as doc:
+        if doc.is_encrypted:
+            raise ValueError(f"Şifreli PDF okunamadı: {filename}")
+        total_pages = min(len(doc), 500)
+        if total_pages <= 1:
+            return [parse_pdf_file(path, original_name=original_name)]
+
+        # Quick check on first page: if vector text exists, use standard single-sheet parser
+        for page_idx in range(total_pages):
+            page = doc[page_idx]
+            txt = normalize_turkish_mojibake(page.get_text("text") or "")
+            if len(txt.strip()) >= 40:
+                return [parse_pdf_file(path, original_name=original_name)]
+
+            rect = page.rect
+            preflight_dpi = 160 if rect.height > rect.width else 120
+            est_pf_px = max(1.0, (rect.width * preflight_dpi / 72.0) * (rect.height * preflight_dpi / 72.0))
+            pf_dpi = preflight_dpi if est_pf_px <= 24_000_000 else max(90, int(preflight_dpi * math.sqrt(24_000_000.0 / est_pf_px)))
+            pf_pix = page.get_pixmap(dpi=pf_dpi, alpha=False)
+            with Image.open(io.BytesIO(pf_pix.tobytes("png"))) as raw_pf:
+                pf_img = ImageOps.autocontrast(raw_pf.convert("RGB"), cutoff=1)
+            oriented_img, _rot_deg, pf_tokens, _pf_eng, _pf_warn = auto_orient_scanned_page(pf_img)
+            if not is_hydrotest_section_profile(pf_tokens):
+                return [parse_pdf_file(path, original_name=original_name)]
+
+            sub = parse_hydrotest_section_profile_image(
+                oriented_img, filename, page_idx=page_idx, initial_tokens=pf_tokens
+            )
+            sub = sub.model_copy(
+                update={
+                    "file_type": "pdf",
+                    "parser_mode": "pdf_ocr",
+                    "section_name": sub.section_name or f"{Path(filename).stem} (Sayfa {page_idx + 1})",
+                }
+            )
+            section_sheets.append(sub)
+
+    return section_sheets or [parse_pdf_file(path, original_name=original_name)]

@@ -40,17 +40,36 @@ def _utc_now_iso() -> str:
 
 
 def _validate_and_summarize(payload: dict[str, Any]) -> tuple[int, int, float, int]:
-    if not isinstance(payload, dict) or not payload.get("profile"):
-        raise ValueError("Proje verisi geçerli bir 'profile' nesnesi içermelidir.")
-    try:
-        prof = PipelineProfile.model_validate(payload["profile"])
-    except ValidationError as exc:
-        raise ValueError(f"Profil verisi doğrulanamadı: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise ValueError("Proje verisi geçerli bir JSON nesnesi içermelidir.")
 
-    point_count = len(prof.points)
-    total_length_m = round(max(prof.max_kp_m - prof.min_kp_m, 0.0), 2) if prof.points else 0.0
+    is_audit = payload.get("workspaceMode") == "audit" and isinstance(payload.get("auditSections"), list)
+    if not payload.get("profile") and not is_audit:
+        raise ValueError("Proje verisi geçerli bir 'profile' nesnesi içermelidir.")
+
+    point_count = 0
+    total_length_m = 0.0
     section_count = 0
     feasible_all = 0
+
+    if payload.get("profile"):
+        try:
+            prof = PipelineProfile.model_validate(payload["profile"])
+        except ValidationError as exc:
+            raise ValueError(f"Profil verisi doğrulanamadı: {exc}") from exc
+        point_count = len(prof.points)
+        total_length_m = round(max(prof.max_kp_m - prof.min_kp_m, 0.0), 2) if prof.points else 0.0
+    elif is_audit:
+        secs = payload.get("auditSections") or []
+        section_count = len(secs)
+        total_length_m = round(
+            sum(
+                max(float(s.get("end_kp_m", 0.0)) - float(s.get("start_kp_m", 0.0)), 0.0)
+                for s in secs
+                if isinstance(s, dict)
+            ),
+            2,
+        )
 
     if payload.get("plan") is not None:
         try:

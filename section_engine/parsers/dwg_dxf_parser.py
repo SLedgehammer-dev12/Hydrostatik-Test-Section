@@ -602,8 +602,9 @@ def _split_kp_band_into_strips(
 def _dedupe_overlapping_kp_strips(
     tagged_strips: list[tuple[bool, float, list[tuple[float, float]]]],
     all_elev_bands: list[tuple[str, float, float, float, list[tuple[float, float]], list[float]]],
+    texts: list[tuple[str, float, float, str]] | None = None,
 ) -> list[tuple[float, list[tuple[float, float]]]]:
-    """Deduplicate dual KP bands belonging to the same sheet (e.g., PR_YAZ + PR_ENK_KM grid ticks)."""
+    """Deduplicate dual KP bands belonging to the same sheet, preferring EĞİK MESAFE over YATAY MESAFE."""
     if len(tagged_strips) <= 1:
         return [(y_kp, kps) for _, y_kp, kps in tagged_strips]
 
@@ -612,16 +613,33 @@ def _dedupe_overlapping_kp_strips(
         ks = [k for _, k in kps]
         return (min(xs), max(xs), min(ks), max(ks))
 
-    def _priority(strip: tuple[bool, float, list[tuple[float, float]]]) -> tuple[int, int]:
-        is_mixed, _y_kp, kps = strip
+    has_y_coords = any(s[1] != 0.0 for s in tagged_strips)
+
+    def _priority(strip: tuple[bool, float, list[tuple[float, float]]]) -> tuple[int, int, int]:
+        is_mixed, y_kp, kps = strip
         sx0, sx1, _, _ = _bounds(kps)
+        egik_score = 0
+        if texts and has_y_coords:
+            lbl_txt = " ".join(
+                t.replace("İ", "I").replace("ı", "I").upper()
+                for _, lx, ly, t in texts
+                if lx < sx0 + 180.0 and abs(ly - y_kp) <= 22.0
+            )
+            has_egik = (
+                any(k in lbl_txt for k in ("EĞİK", "EGIK", "EÐIK", "SLOPE", "BORU BOYU"))
+                and "ARA" not in lbl_txt
+            )
+            if has_egik:
+                egik_score = 1
+            elif "YATAY" in lbl_txt:
+                egik_score = -1
         has_explicit_elev = any(
             role in {"ground", "pipe"} and bx1 >= sx0 - 50.0 and bx0 <= sx1 + 50.0
             for role, _, bx0, bx1, _, _ in all_elev_bands
         )
-        # Prefer explicit KP row when explicit elev layers exist, otherwise prefer PR_YAZ/mixed KP row
+        # Prefer EĞİK MESAFE first, then explicit KP row when explicit elev layers exist
         role_score = 1 if (has_explicit_elev and not is_mixed) or (not has_explicit_elev and is_mixed) else 0
-        return (role_score, len(kps))
+        return (egik_score, role_score, len(kps))
 
     kept: list[tuple[bool, float, list[tuple[float, float]]]] = []
     # Process higher-priority strips first so duplicate grid KP rows are cleanly dropped
@@ -724,7 +742,7 @@ def _extract_strips_for_layout(
     if not all_elev_bands:
         return ([], [])
 
-    strips = _dedupe_overlapping_kp_strips(tagged_strips, all_elev_bands)
+    strips = _dedupe_overlapping_kp_strips(tagged_strips, all_elev_bands, texts=texts)
 
     # Assign each elevation band exclusively to the closest X-overlapping KP strip
     strip_elevs: list[list[tuple[str, float, list[tuple[float, float]], list[float]]]] = [[] for _ in strips]

@@ -609,6 +609,92 @@ def test_geodesy_ignores_botas_sur_discipline_code():
     assert hit["district"] == "Sur"
 
 
+def test_evaluate_existing_sections_manual_disjoint_and_validation():
+    from section_engine.domain import ExistingSectionInput, evaluate_existing_sections
+
+    # 1) Manual 6-value section must match direct evaluate_section identically
+    manual_sec = ExistingSectionInput(
+        section_no=1,
+        name="Section 13",
+        source_file="manuel",
+        start_kp_m=31138.40,
+        end_kp_m=33773.76,
+        hs_m=2037.330,
+        he_m=1941.930,
+        hmax_m=2104.516,
+        hmin_m=1941.930,
+        manual_override=True,
+    )
+    pipe_spec = {
+        "project_name": "Hizan Kontrol",
+        "od_mm": 273.1,
+        "default_wall_thickness_mm": 5.2,
+        "smys_mpa": 290.0,
+        "material_grade": "API 5L X42",
+        "design_pressure_bar": 75.0,
+        "default_location_class": 1,
+    }
+    policy = SectioningPolicy(water_temp_c=15.0)
+    merged_prof, audit_plan = evaluate_existing_sections(pipe_spec, [manual_sec], policy)
+    assert audit_plan.section_count == 1
+    r = audit_plan.sections[0]
+    assert r.section_name == "Section 13"
+    assert r.start_elevation_m == pytest.approx(2037.330, abs=0.01)
+    assert r.end_elevation_m == pytest.approx(1941.930, abs=0.01)
+    assert r.max_elevation_m == pytest.approx(2104.516, abs=0.01)
+    assert r.min_elevation_m == pytest.approx(1941.930, abs=0.01)
+
+    direct_ref = evaluate_section(merged_prof, 31138.40, 33773.76, policy, section_no=1)
+    assert r.p_min_bar == pytest.approx(direct_ref.p_min_bar, abs=1e-3)
+    assert r.p_max_bar == pytest.approx(direct_ref.p_max_bar, abs=1e-3)
+    assert r.p_start_bar == pytest.approx(direct_ref.p_start_bar, abs=1e-3)
+    assert r.p_end_bar == pytest.approx(direct_ref.p_end_bar, abs=1e-3)
+    assert r.volume_m3 == pytest.approx(direct_ref.volume_m3, abs=1e-2)
+    assert r.smys_utilization_pct == pytest.approx(direct_ref.smys_utilization_pct, abs=1e-2)
+    assert len(r.probes) == len(direct_ref.probes)
+
+    # 2) Disjoint sections must NOT get cascade reuse credit, and Class 3 / excess SMYS flags infeasible
+    disjoint_2 = ExistingSectionInput(
+        section_no=2,
+        name="Section 18 (Aşım)",
+        start_kp_m=38000.0,
+        end_kp_m=41000.0,
+        hs_m=1700.0,
+        he_m=1650.0,
+        hmax_m=2100.0,
+        hmin_m=1650.0,
+        location_class=3,
+        manual_override=True,
+    )
+    _, disjoint_plan = evaluate_existing_sections(pipe_spec, [manual_sec, disjoint_2], policy)
+    assert disjoint_plan.section_count == 2
+    assert disjoint_plan.cascade_reusable_m3 == pytest.approx(0.0)
+    assert disjoint_plan.sections[1].governing_class == 3
+    assert disjoint_plan.sections[1].min_test_factor == pytest.approx(1.5)
+    assert disjoint_plan.sections[1].feasible is False
+    assert disjoint_plan.feasible_all is False
+
+    # 3) Invalid elevation/KP bounds raise clear ValueError
+    with pytest.raises(ValueError, match="Hmax"):
+        evaluate_existing_sections(
+            pipe_spec,
+            [manual_sec.model_copy(update={"hmax_m": 2000.0})],
+            policy,
+        )
+    with pytest.raises(ValueError, match="Hmin"):
+        evaluate_existing_sections(
+            pipe_spec,
+            [manual_sec.model_copy(update={"hmin_m": 2000.0})],
+            policy,
+        )
+    with pytest.raises(ValueError, match="Bitiş KP"):
+        evaluate_existing_sections(
+            pipe_spec,
+            [manual_sec.model_copy(update={"end_kp_m": 30000.0})],
+            policy,
+        )
+
+
 
 
 

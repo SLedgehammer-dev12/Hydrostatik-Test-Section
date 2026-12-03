@@ -8,6 +8,7 @@ from .geodesy import (
 )
 from .models import (
     ElevationPoint,
+    ExistingSectionInput,
     HorizontalCurve,
     LocationClassZone,
     PipelineProfile,
@@ -21,7 +22,7 @@ from .models import (
     WtBreakdownItem,
     format_kp,
 )
-from .optimizer import evaluate_custom_splits, optimize_sections
+from .optimizer import evaluate_custom_splits, evaluate_existing_sections, optimize_sections
 from .physics import (
     CLASS_1_2_MIN_FACTOR,
     CLASS_3_4_MIN_FACTOR,
@@ -42,6 +43,7 @@ __all__ = [
     "CLASS_1_2_MIN_FACTOR",
     "CLASS_3_4_MIN_FACTOR",
     "ElevationPoint",
+    "ExistingSectionInput",
     "GRAVITY_M_PER_S2",
     "HorizontalCurve",
     "KmzCrsConfig",
@@ -62,6 +64,7 @@ __all__ = [
     "detect_coordinate_anomalies",
     "detect_turkey_location_from_text",
     "evaluate_custom_splits",
+    "evaluate_existing_sections",
     "evaluate_section",
     "format_kp",
     "generate_ab_table",

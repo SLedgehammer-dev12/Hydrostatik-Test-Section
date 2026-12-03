@@ -13,14 +13,25 @@ import {
   Redo2,
   RotateCcw,
   ChevronRight,
+  ClipboardCheck,
   X,
 } from 'lucide-react';
 import ValidationPanel from './components/ValidationPanel.jsx';
 import InteractiveProfileChart from './components/InteractiveProfileChart.jsx';
 import ExportPanel from './components/ExportPanel.jsx';
+import ExistingSectionAudit from './components/ExistingSectionAudit.jsx';
 import UpdateModal from './components/UpdateModal.jsx';
 import ProjectsModal from './components/ProjectsModal.jsx';
 import { formatKp, fmtNum } from './utils/formatters.js';
+
+const DEFAULT_AUDIT_PIPE_SPEC = {
+  od_mm: 406.4,
+  default_wall_thickness_mm: 6.4,
+  smys_mpa: 415,
+  material_grade: 'API 5L PSL2 X60',
+  design_pressure_bar: 75,
+  default_location_class: 1,
+};
 
 const Pipeline3DViewer = lazy(() => import('./components/Pipeline3DViewer.jsx'));
 
@@ -67,6 +78,7 @@ function formatNetworkError(err, fallback) {
 }
 
 export default function App() {
+  const [workspaceMode, setWorkspaceMode] = useState('planner'); // 'planner' | 'audit'
   const [step, setStep] = useState(1);
   const [health, setHealth] = useState(null);
   const [projectName, setProjectName] = useState('Yeni Boru Hattı Projesi');
@@ -77,6 +89,11 @@ export default function App() {
   const [policy, setPolicy] = useState(DEFAULT_POLICY);
   const [plan, setPlan] = useState(null);
   const [lockedSplits, setLockedSplits] = useState([]);
+  const [auditPipeSpec, setAuditPipeSpec] = useState(DEFAULT_AUDIT_PIPE_SPEC);
+  const [auditSections, setAuditSections] = useState([]);
+  const [auditWarnings, setAuditWarnings] = useState([]);
+  const [auditParsing, setAuditParsing] = useState(false);
+  const [auditStale, setAuditStale] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
@@ -95,6 +112,13 @@ export default function App() {
   const skipDirtyRef = useRef(false);
   const evalAbortRef = useRef(null);
 
+  const canSaveProject = Boolean(
+    profile || (workspaceMode === 'audit' && auditSections.length > 0)
+  );
+
+  const isDraftablePayload = (p) =>
+    Boolean(p?.profile || (p?.workspaceMode === 'audit' && Array.isArray(p?.auditSections) && p.auditSections.length > 0));
+
   useEffect(() => {
     fetch('/api/health')
       .then((r) => r.json())
@@ -104,7 +128,7 @@ export default function App() {
     fetch('/api/autosave')
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if (data?.autosave?.payload?.profile) {
+        if (isDraftablePayload(data?.autosave?.payload)) {
           setAutosaveDraft(data.autosave);
           return;
         }
@@ -112,7 +136,7 @@ export default function App() {
           const raw = localStorage.getItem(AUTOSAVE_LS_KEY);
           if (raw) {
             const parsed = JSON.parse(raw);
-            if (parsed?.payload?.profile) setAutosaveDraft(parsed);
+            if (isDraftablePayload(parsed?.payload)) setAutosaveDraft(parsed);
           }
         } catch {
           // ignore corrupted localStorage
@@ -123,7 +147,7 @@ export default function App() {
           const raw = localStorage.getItem(AUTOSAVE_LS_KEY);
           if (raw) {
             const parsed = JSON.parse(raw);
-            if (parsed?.payload?.profile) setAutosaveDraft(parsed);
+            if (isDraftablePayload(parsed?.payload)) setAutosaveDraft(parsed);
           }
         } catch {
           // ignore
@@ -132,16 +156,20 @@ export default function App() {
   }, []);
 
   const buildCurrentPayload = (overrides = {}) => ({
+    workspaceMode: overrides.workspaceMode ?? workspaceMode,
     projectName: overrides.projectName ?? projectName,
     profile: overrides.profile !== undefined ? overrides.profile : profile,
     sheets: overrides.sheets !== undefined ? overrides.sheets : sheets,
     policy: overrides.policy !== undefined ? overrides.policy : policy,
     plan: overrides.plan !== undefined ? overrides.plan : plan,
     lockedSplits: overrides.lockedSplits !== undefined ? overrides.lockedSplits : lockedSplits,
+    auditPipeSpec: overrides.auditPipeSpec !== undefined ? overrides.auditPipeSpec : auditPipeSpec,
+    auditSections: overrides.auditSections !== undefined ? overrides.auditSections : auditSections,
+    auditWarnings: overrides.auditWarnings !== undefined ? overrides.auditWarnings : auditWarnings,
   });
 
   const pushHistory = () => {
-    if (!profile) return;
+    if (!canSaveProject) return;
     const snap = buildCurrentPayload();
     setHistoryPast((prev) => [...prev.slice(-(MAX_HISTORY_STEPS - 1)), snap]);
     setHistoryFuture([]);
@@ -149,6 +177,7 @@ export default function App() {
 
   const applySnapshot = (snap) => {
     skipDirtyRef.current = true;
+    setWorkspaceMode(snap.workspaceMode || 'planner');
     setProjectName(snap.projectName || 'Yeni Boru Hattı Projesi');
     setProfile(snap.profile || null);
     setSheets(snap.sheets || []);
@@ -156,6 +185,9 @@ export default function App() {
     setPolicy(snap.policy || DEFAULT_POLICY);
     setPlan(snap.plan || null);
     setLockedSplits(snap.lockedSplits || []);
+    if (snap.auditPipeSpec) setAuditPipeSpec(snap.auditPipeSpec);
+    if (Array.isArray(snap.auditSections)) setAuditSections(snap.auditSections);
+    if (Array.isArray(snap.auditWarnings)) setAuditWarnings(snap.auditWarnings);
     setSaveStatus('dirty');
   };
 
@@ -193,17 +225,17 @@ export default function App() {
 
   useEffect(() => {
     const onBeforeUnload = (e) => {
-      if (profile && saveStatus === 'dirty') {
+      if (canSaveProject && saveStatus === 'dirty') {
         e.preventDefault();
         e.returnValue = '';
       }
     };
     window.addEventListener('beforeunload', onBeforeUnload);
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, [profile, saveStatus]);
+  }, [canSaveProject, saveStatus]);
 
   useEffect(() => {
-    if (!profile) return undefined;
+    if (!canSaveProject) return undefined;
     if (skipDirtyRef.current) {
       skipDirtyRef.current = false;
       return undefined;
@@ -238,10 +270,22 @@ export default function App() {
     }, 2500);
 
     return () => clearTimeout(timer);
-  }, [profile, policy, plan, lockedSplits, projectName, saveStatus, activeProjectId]);
+  }, [
+    canSaveProject,
+    workspaceMode,
+    profile,
+    policy,
+    plan,
+    lockedSplits,
+    auditPipeSpec,
+    auditSections,
+    projectName,
+    saveStatus,
+    activeProjectId,
+  ]);
 
   const handleSaveProject = async (note = '', asNew = false) => {
-    if (!profile) return null;
+    if (!canSaveProject) return null;
     setSaveStatus('saving');
     setError('');
     try {
@@ -251,7 +295,7 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           project_id: asNew ? null : activeProjectId,
-          name: projectName || profile.project_name || 'Yeni Boru Hattı Projesi',
+          name: projectName || profile?.project_name || 'Yeni Boru Hattı Projesi',
           note,
           payload,
         }),
@@ -279,7 +323,9 @@ export default function App() {
 
   const handleLoadProjectRecord = (record) => {
     const p = record?.payload || {};
+    const mode = p.workspaceMode === 'audit' ? 'audit' : 'planner';
     skipDirtyRef.current = true;
+    setWorkspaceMode(mode);
     setProjectName(record?.name || p.projectName || p.profile?.project_name || 'Proje');
     setProfile(p.profile || null);
     setSheets(p.sheets || []);
@@ -287,6 +333,10 @@ export default function App() {
     setPolicy(p.policy || DEFAULT_POLICY);
     setPlan(p.plan || null);
     setLockedSplits(p.lockedSplits || []);
+    setAuditPipeSpec(p.auditPipeSpec || DEFAULT_AUDIT_PIPE_SPEC);
+    setAuditSections(Array.isArray(p.auditSections) ? p.auditSections : []);
+    setAuditWarnings(Array.isArray(p.auditWarnings) ? p.auditWarnings : []);
+    setAuditStale(false);
     setActiveProjectId(record?.id || null);
     setActiveRevisionNo(record?.revision_no || null);
     setSaveStatus('saved');
@@ -295,27 +345,37 @@ export default function App() {
     setHistoryFuture([]);
     setSelectedSectionNo('all');
     setError('');
-    setStep(p.plan ? 3 : 2);
+    if (mode === 'planner') {
+      setStep(p.plan ? 3 : 2);
+    }
   };
 
   const handleRestoreAutosave = () => {
-    if (!autosaveDraft?.payload?.profile) return;
+    if (!isDraftablePayload(autosaveDraft?.payload)) return;
     const p = autosaveDraft.payload;
+    const mode = p.workspaceMode === 'audit' ? 'audit' : 'planner';
     skipDirtyRef.current = true;
+    setWorkspaceMode(mode);
     setProjectName(autosaveDraft.project_name || p.projectName || 'Taslak Proje');
-    setProfile(p.profile);
+    setProfile(p.profile || null);
     setSheets(p.sheets || []);
     setDistinctWts(deriveDistinctWts(p.profile));
     setPolicy(p.policy || DEFAULT_POLICY);
     setPlan(p.plan || null);
     setLockedSplits(p.lockedSplits || []);
+    setAuditPipeSpec(p.auditPipeSpec || DEFAULT_AUDIT_PIPE_SPEC);
+    setAuditSections(Array.isArray(p.auditSections) ? p.auditSections : []);
+    setAuditWarnings(Array.isArray(p.auditWarnings) ? p.auditWarnings : []);
+    setAuditStale(false);
     setActiveProjectId(autosaveDraft.project_id || null);
     setActiveRevisionNo(null);
     setSaveStatus('dirty');
     setAutosaveDraft(null);
     setHistoryPast([]);
     setHistoryFuture([]);
-    setStep(p.plan ? 3 : 2);
+    if (mode === 'planner') {
+      setStep(p.plan ? 3 : 2);
+    }
   };
 
   const handleDiscardAutosave = () => {
@@ -379,6 +439,118 @@ export default function App() {
       setStep(2);
     } catch (err) {
       setError(formatNetworkError(err, 'Örnek profil yüklenemedi.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAuditUploadFiles = async (pickedFiles, { append = false } = {}) => {
+    if (!pickedFiles || pickedFiles.length === 0) return;
+    setAuditParsing(true);
+    setError('');
+    try {
+      const form = new FormData();
+      pickedFiles.forEach((f) => form.append('files', f));
+      const resp = await fetch('/api/audit/parse-sections', { method: 'POST', body: form });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok) throw new Error(data?.detail || 'Bölüm paftaları okunamadı.');
+
+      const formattedSecs = (data.sections || []).map((s, i) => ({
+        ...s,
+        section_no: i + 1,
+        start_kp_text: formatKp(s.start_kp_m),
+        end_kp_text: formatKp(s.end_kp_m),
+      }));
+
+      if (append) {
+        const merged = [...auditSections, ...formattedSecs].map((s, i) => ({
+          ...s,
+          section_no: i + 1,
+        }));
+        setAuditSections(merged);
+      } else {
+        setAuditSections(formattedSecs);
+        setPlan(null);
+        setProfile(null);
+      }
+
+      const meta = data.detected_metadata || {};
+      setAuditPipeSpec((prev) => ({
+        od_mm: meta.od_mm || prev.od_mm,
+        default_wall_thickness_mm: meta.default_wall_thickness_mm || prev.default_wall_thickness_mm,
+        smys_mpa: meta.smys_mpa || prev.smys_mpa,
+        material_grade: meta.material_grade || prev.material_grade,
+        design_pressure_bar: meta.design_pressure_bar || prev.design_pressure_bar,
+        default_location_class: meta.default_location_class || prev.default_location_class,
+      }));
+      setAuditWarnings(data.warnings || []);
+      setAuditStale(true);
+      setSaveStatus('dirty');
+    } catch (err) {
+      setError(formatNetworkError(err, 'Bölüm paftaları okunamadı.'));
+    } finally {
+      setAuditParsing(false);
+    }
+  };
+
+  const handleAuditEvaluate = async () => {
+    if (auditSections.length === 0) {
+      setError('Kontrol için en az bir test bölümü ekleyin.');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      const cleanSections = auditSections.map((s, i) => ({
+        section_no: i + 1,
+        name: (s.name || '').trim() || `Bölüm ${i + 1}`,
+        source_file: s.source_file || 'manuel',
+        start_kp_m: Number(s.start_kp_m),
+        end_kp_m: Number(s.end_kp_m),
+        hs_m: Number(s.hs_m),
+        he_m: Number(s.he_m),
+        hmax_m: Number(s.hmax_m),
+        hmin_m: Number(s.hmin_m),
+        hmax_kp_m: s.hmax_kp_m ?? null,
+        hmin_kp_m: s.hmin_kp_m ?? null,
+        location_class: s.location_class ? Number(s.location_class) : null,
+        wt_segments: (s.wt_segments || []).map((w) => ({
+          start_kp_m: Number(w.start_kp_m),
+          end_kp_m: Number(w.end_kp_m),
+          wall_thickness_mm: Number(w.wall_thickness_mm),
+          confidence: Number(w.confidence ?? 1.0),
+        })),
+        points: s.points || [],
+        features: s.features || [],
+        water_sources: s.water_sources || [],
+        confidence: Number(s.confidence ?? 1.0),
+        warnings: s.warnings || [],
+        manual_override: Boolean(s.manual_override),
+      }));
+
+      const resp = await fetch('/api/audit/evaluate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project_name: projectName || 'Mevcut Bölüm Kontrolü',
+          od_mm: Number(auditPipeSpec.od_mm),
+          default_wall_thickness_mm: Number(auditPipeSpec.default_wall_thickness_mm),
+          smys_mpa: Number(auditPipeSpec.smys_mpa),
+          material_grade: auditPipeSpec.material_grade || 'API 5L X60',
+          design_pressure_bar: Number(auditPipeSpec.design_pressure_bar),
+          default_location_class: Number(auditPipeSpec.default_location_class),
+          sections: cleanSections,
+          policy,
+        }),
+      });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok) throw new Error(data?.detail || 'Bölüm kontrolü hesaplanamadı.');
+      setProfile(data.profile);
+      setPlan(data.plan);
+      setAuditStale(false);
+      setSaveStatus('dirty');
+    } catch (err) {
+      setError(formatNetworkError(err, 'Bölüm kontrolü hesaplanamadı.'));
     } finally {
       setBusy(false);
     }
@@ -644,14 +816,20 @@ export default function App() {
               aria-label="Aktif proje adı"
               value={projectName}
               onChange={(e) => {
-                setProjectName(e.target.value);
+                const nextName = e.target.value;
+                setProjectName(nextName);
                 if (profile) {
-                  setProfile((prev) => (prev ? { ...prev, project_name: e.target.value } : prev));
+                  setProfile((prev) => (prev ? { ...prev, project_name: nextName } : prev));
+                }
+                if (plan) {
+                  setPlan((prev) => (prev ? { ...prev, project_name: nextName } : prev));
+                }
+                if (canSaveProject) {
                   setSaveStatus('dirty');
                 }
               }}
             />
-            {profile && (
+            {canSaveProject && (
               <span className={`badge ${saveStatus === 'saved' ? 'ok' : 'warn'}`}>
                 {saveStatus === 'saving'
                   ? 'Kaydediliyor...'
@@ -695,7 +873,7 @@ export default function App() {
               <FolderOpen size={14} />
               Projeler
             </button>
-            {profile && (
+            {canSaveProject && (
               <button
                 type="button"
                 className="btn btn-sm"
@@ -723,25 +901,58 @@ export default function App() {
 
         <div className="workflow-strip-bg">
           <div className="workflow-strip">
-            <nav className="stepper" aria-label="İş akışı adımları">
-              {stepsMeta.map((s, idx) => (
-                <React.Fragment key={s.id}>
-                  {idx > 0 && <ChevronRight size={14} className="step-chevron" aria-hidden="true" />}
-                  <button
-                    type="button"
-                    disabled={s.disabled}
-                    className={`step-btn ${step === s.id ? 'active' : ''} ${s.done && step !== s.id ? 'done' : ''}`}
-                    onClick={() => setStep(s.id)}
-                  >
-                    <span className="step-num">{s.id}</span>
-                    <span>{s.label}</span>
-                  </button>
-                </React.Fragment>
-              ))}
-            </nav>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
+              <div className="mode-switch" role="tablist" aria-label="Çalışma Modu">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={workspaceMode === 'planner'}
+                  className={`mode-switch-btn ${workspaceMode === 'planner' ? 'active' : ''}`}
+                  onClick={() => {
+                    setWorkspaceMode('planner');
+                    setError('');
+                  }}
+                >
+                  <Activity size={13} />
+                  Yeni Bölümleme Planı
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={workspaceMode === 'audit'}
+                  className={`mode-switch-btn ${workspaceMode === 'audit' ? 'active' : ''}`}
+                  onClick={() => {
+                    setWorkspaceMode('audit');
+                    setError('');
+                  }}
+                >
+                  <ClipboardCheck size={13} />
+                  Mevcut Test Bölümü Kontrol
+                </button>
+              </div>
+
+              {workspaceMode === 'planner' && (
+                <nav className="stepper" aria-label="İş akışı adımları">
+                  {stepsMeta.map((s, idx) => (
+                    <React.Fragment key={s.id}>
+                      {idx > 0 && <ChevronRight size={14} className="step-chevron" aria-hidden="true" />}
+                      <button
+                        type="button"
+                        disabled={s.disabled}
+                        className={`step-btn ${step === s.id ? 'active' : ''} ${s.done && step !== s.id ? 'done' : ''}`}
+                        onClick={() => setStep(s.id)}
+                      >
+                        <span className="step-num">{s.id}</span>
+                        <span>{s.label}</span>
+                      </button>
+                    </React.Fragment>
+                  ))}
+                </nav>
+              )}
+            </div>
 
             <div className="toolbar">
-              {step === 1 && (
+              {workspaceMode === 'planner' && step === 1 && (
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
@@ -752,7 +963,7 @@ export default function App() {
                   <ChevronRight size={14} />
                 </button>
               )}
-              {step === 2 && profile && (
+              {workspaceMode === 'planner' && step === 2 && profile && (
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
@@ -763,7 +974,7 @@ export default function App() {
                   <ChevronRight size={14} />
                 </button>
               )}
-              {step === 3 && plan && (
+              {workspaceMode === 'planner' && step === 3 && plan && (
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
@@ -773,20 +984,31 @@ export default function App() {
                   <ChevronRight size={14} />
                 </button>
               )}
+              {workspaceMode === 'audit' && auditSections.length > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={handleAuditEvaluate}
+                  disabled={busy || auditParsing}
+                >
+                  <Activity size={14} />
+                  <span>{busy ? 'Hesaplanıyor...' : 'Hidrolik Kontrolü Hesapla'}</span>
+                </button>
+              )}
             </div>
           </div>
         </div>
       </div>
 
       <main className="app-shell">
-        {error && (
+        {workspaceMode === 'planner' && error && (
           <div className="alert-card danger" style={{ marginBottom: 12 }}>
             <AlertCircle size={17} />
             <span>{error}</span>
           </div>
         )}
 
-        {step === 1 && autosaveDraft && (
+        {(workspaceMode === 'audit' || step === 1) && autosaveDraft && (
           <div className="alert-card warning" style={{ marginBottom: 12 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
               <div>
@@ -811,7 +1033,40 @@ export default function App() {
           </div>
         )}
 
-        {step === 1 && (
+        {workspaceMode === 'audit' && (
+          <ExistingSectionAudit
+            projectName={projectName}
+            pipeSpec={auditPipeSpec}
+            sections={auditSections}
+            policy={policy}
+            profile={profile}
+            plan={plan}
+            parseWarnings={auditWarnings}
+            onPipeSpecChange={(nextSpec) => {
+              setAuditPipeSpec(nextSpec);
+              setAuditStale(Boolean(plan));
+              if (auditSections.length > 0 || profile) setSaveStatus('dirty');
+            }}
+            onSectionsChange={(nextSecs) => {
+              setAuditSections(nextSecs);
+              setAuditStale(Boolean(plan));
+              if (nextSecs.length > 0 || profile) setSaveStatus('dirty');
+            }}
+            onPolicyChange={(nextPolicy) => {
+              setPolicy(nextPolicy);
+              setAuditStale(Boolean(plan));
+              if (auditSections.length > 0 || profile) setSaveStatus('dirty');
+            }}
+            onEvaluate={handleAuditEvaluate}
+            onUploadFiles={handleAuditUploadFiles}
+            busy={busy}
+            parsing={auditParsing}
+            auditStale={auditStale}
+            error={error}
+          />
+        )}
+
+        {workspaceMode === 'planner' && step === 1 && (
           <div className="layout-upload">
             <div className="card">
               <div className="card-header">
@@ -966,7 +1221,7 @@ export default function App() {
           </div>
         )}
 
-        {step === 2 && profile && (
+        {workspaceMode === 'planner' && step === 2 && profile && (
           <ValidationPanel
             profile={profile}
             sheets={sheets}
@@ -998,7 +1253,7 @@ export default function App() {
           />
         )}
 
-        {step === 3 && plan && (
+        {workspaceMode === 'planner' && step === 3 && plan && (
           <div className="stack">
             {planStale && (
               <div className="alert-card warning">
@@ -1174,7 +1429,7 @@ export default function App() {
           </div>
         )}
 
-        {step === 4 && plan && (
+        {workspaceMode === 'planner' && step === 4 && plan && (
           <div className="stack">
             {planStale && (
               <div className="alert-card warning">
@@ -1208,13 +1463,13 @@ export default function App() {
           onClose={() => setProjectsModalOpen(false)}
           activeProjectId={activeProjectId}
           activeProjectName={projectName}
-          hasProfile={Boolean(profile)}
+          hasProfile={canSaveProject}
           onSaveProject={handleSaveProject}
           onLoadRecord={handleLoadProjectRecord}
           onDeletedActive={() => {
             setActiveProjectId(null);
             setActiveRevisionNo(null);
-            setSaveStatus(profile ? 'dirty' : 'idle');
+            setSaveStatus(canSaveProject ? 'dirty' : 'idle');
           }}
         />
       </main>

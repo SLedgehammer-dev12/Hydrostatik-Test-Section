@@ -1205,7 +1205,7 @@ def test_scanned_band_ocr_improvements_and_ccw90_mapping():
     pipe_strs = ["102.60", "106.90", "110.80", "115.20", "118.50"]
     for i in range(5):
         xc = 200.0 + i * 160.0
-        # YATAY KP row at y=1210 (should win over EGIK at y=1330)
+        # YATAY KP row at y=1210 vs EGIK KP row at y=1330 -> EGIK MESAFE must win
         toks.append(OcrToken(text=f"4+{i * 20:03d}.00", confidence=0.95, x0=xc - 12, y0=1140.0, x1=xc + 12, y1=1280.0))
         toks.append(OcrToken(text=f"4+{i * 20 + 80:03d}.00", confidence=0.95, x0=xc - 12, y0=1290.0, x1=xc + 12, y1=1370.0))
         # ARA MESAFE = 20.00 row at y=1020 (must be rejected!)
@@ -1216,7 +1216,7 @@ def test_scanned_band_ocr_improvements_and_ccw90_mapping():
 
     pts, _, _, _, conf = extract_profile_from_tokens(toks, "scan_band.pdf")
     assert len(pts) == 5
-    assert [p.kp_m for p in pts] == [4000.0, 4020.0, 4040.0, 4060.0, 4080.0]
+    assert [p.kp_m for p in pts] == [4080.0, 4100.0, 4120.0, 4140.0, 4160.0]
     assert [p.ground_elev_m for p in pts] == [104.2, 108.5, 112.4, 116.8, 120.1]
     assert [p.pipe_elev_m for p in pts] == [102.6, 106.9, 110.8, 115.2, 118.5]
     assert conf > 0.85
@@ -1347,6 +1347,53 @@ def test_scanned_hydrotest_section_profile_orientation_wt_and_curve(monkeypatch:
     assert sheet.features[0].feature_type == "wet_stream"
     assert sheet.features[0].kp_start_m == pytest.approx(12000.0)
     assert len(sheet.water_sources) == 1
+
+
+def test_parsers_prefer_egik_mesafe_over_yatay_mesafe(tmp_path: pathlib.Path):
+    # 1) CSV table with both Yatay Mesafe (YM) and Eğik Mesafe (EM) prefers EM
+    csv_path = tmp_path / "dual_kp.csv"
+    csv_path.write_text(
+        "Yatay Mesafe (YM);Eğik Mesafe (EM);Zemin Kotu\n"
+        "0+000;0+000;100.0\n"
+        "1+000;1+045;180.0\n"
+        "2+000;2+110;120.0\n",
+        encoding="utf-8",
+    )
+    tab = parse_table_file(csv_path)
+    assert [p.kp_m for p in tab.points] == [0.0, 1045.0, 2110.0]
+
+    # 2) Vector PDF with both YATAY MESAFE and EĞİK MESAFE horizontal rows selects EĞİK MESAFE
+    pdf_path = tmp_path / "dual_kp_vec.pdf"
+    doc = fitz.open()
+    page = doc.new_page(width=1200, height=800)
+    page.insert_text((30, 620), "YATAY MESAFE", fontsize=8)
+    page.insert_text((30, 650), "EĞİK MESAFE", fontsize=8)
+    page.insert_text((30, 560), "ARAZİ KOTU", fontsize=8)
+    for i in range(6):
+        x = 180 + i * 150
+        page.insert_text((x, 620), f"0+{i * 100:03d}.00", fontsize=8)
+        page.insert_text((x, 650), f"0+{i * 105:03d}.00", fontsize=8)
+        page.insert_text((x, 560), f"{500.0 + i * 12.0:.2f}", fontsize=8)
+    doc.save(str(pdf_path))
+    doc.close()
+
+    vec = parse_pdf_file(pdf_path)
+    assert [p.kp_m for p in vec.points] == [0.0, 105.0, 210.0, 315.0, 420.0, 525.0]
+
+    # 3) CAD DXF with overlapping YATAY and EĞİK PR_ENK_KM strips selects EĞİK
+    dxf_doc = ezdxf.new()
+    msp = dxf_doc.modelspace()
+    msp.add_text("YATAY MESAFE", dxfattribs={"layer": "PR_YAZ", "insert": (10.0, -300.0)})
+    msp.add_text("EĞİK MESAFE", dxfattribs={"layer": "PR_YAZ", "insert": (10.0, -340.0)})
+    for i in range(5):
+        x = 200.0 + i * 100.0
+        msp.add_text(f"0+{i * 100:03d}.00", dxfattribs={"layer": "PR_ENK_KM", "insert": (x, -300.0)})
+        msp.add_text(f"0+{i * 106:03d}.00", dxfattribs={"layer": "PR_ENK_KM", "insert": (x, -340.0)})
+        msp.add_text(f"{900.0 + i * 5:.2f}", dxfattribs={"layer": "PR_ENK_Z", "insert": (x, -220.0)})
+    dxf_path = tmp_path / "dual_kp_cad.dxf"
+    dxf_doc.saveas(str(dxf_path))
+    cad = parse_cad_file(dxf_path)
+    assert [p.kp_m for p in cad.points] == [0.0, 106.0, 212.0, 318.0, 424.0]
 
 
 

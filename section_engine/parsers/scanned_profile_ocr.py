@@ -949,6 +949,7 @@ def parse_hydrotest_section_profile_image(
         filename=filename,
         file_type="image",
         parser_mode="scanned_hydrotest_profile",
+        section_name=sec_name or "",
         points=points,
         wt_segments=wt_segs,
         features=features,

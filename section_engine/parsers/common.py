@@ -586,11 +586,15 @@ def extract_profile_from_tokens(
             if tok.cx < row_min_x + 250.0 and abs(tok.cy - row_y) <= 2.5 * tol_y
         )
         score = 0
-        has_egik = "EĞİK" in left_lbl or "EGIK" in left_lbl or "SLOPE" in left_lbl
-        if ("YATAY" in left_lbl or "TOPLAM" in left_lbl) and not has_egik:
+        has_egik = (
+            any(k in left_lbl for k in ("EĞİK", "EGIK", "EÐIK", "SLOPE", "BORU BOYU"))
+            and "ARA" not in left_lbl
+        )
+        has_yatay = ("YATAY" in left_lbl or "TOPLAM" in left_lbl) and not has_egik
+        if has_egik:
             score += 1000
-        elif has_egik:
-            score -= 1000
+        elif has_yatay:
+            score -= 200
         if prefer_count:
             return (score, float(len(inliers)), -inliers[0][1])
         return (score, -inliers[0][1], float(len(inliers)))
@@ -833,6 +837,7 @@ class ParsedSheet(BaseModel):
     filename: str
     file_type: str
     parser_mode: str
+    section_name: str = ""
     points: list[ElevationPoint] = Field(default_factory=list)
     wt_segments: list[WallThicknessSegment] = Field(default_factory=list)
     class_zones: list[LocationClassZone] = Field(default_factory=list)

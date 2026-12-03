@@ -5,6 +5,7 @@ from pathlib import Path
 from section_engine.domain.alignment import populate_3d_alignment
 from section_engine.domain.models import (
     ElevationPoint,
+    ExistingSectionInput,
     HorizontalCurve,
     LocationClassZone,
     PipelineProfile,
@@ -19,7 +20,7 @@ from .dwg_dxf_parser import parse_cad_file
 from .gis_parser import parse_geojson_file, parse_gpx_file, parse_landxml_file
 from .image_parser import parse_image_file
 from .kml_parser import parse_kml_or_kmz_file
-from .pdf_parser import parse_pdf_file
+from .pdf_parser import parse_pdf_file, parse_pdf_to_section_sheets
 from .table_parser import parse_table_file
 
 CAD_EXTS = {".dwg", ".dxf"}
@@ -307,3 +308,109 @@ def parse_and_merge_files(
         merged_warns = list(dict.fromkeys([*profile.warnings, *partial_errors]))
         profile = profile.model_copy(update={"warnings": merged_warns})
     return profile, summaries
+
+
+def parse_existing_section_files(
+    files: list[tuple[str | Path, str]],
+) -> tuple[list[ExistingSectionInput], dict[str, object], list[str]]:
+    """
+    Parse uploaded section sheets (multi-page PDF section scans, single PDFs, DWG/DXF, Excel/CSV, images, GIS)
+    into individual editable ExistingSectionInput entries plus detected pipeline metadata.
+    """
+    raw_sheets: list[ParsedSheet] = []
+    warnings: list[str] = []
+    first_exc: Exception | None = None
+
+    for fpath, orig_name in files:
+        if is_ignored_sidecar_file(orig_name or fpath):
+            continue
+        p = Path(fpath)
+        try:
+            if p.suffix.lower() in PDF_EXTS:
+                raw_sheets.extend(parse_pdf_to_section_sheets(p, original_name=orig_name))
+            else:
+                raw_sheets.append(parse_single_file(p, original_name=orig_name))
+        except Exception as exc:
+            if first_exc is None:
+                first_exc = exc
+            warnings.append(f"{orig_name}: Dosya okunamadı ({exc})")
+
+    if not raw_sheets:
+        if first_exc is not None:
+            raise first_exc
+        raise ValueError("Okunabilen bölüm paftası bulunamadı.")
+
+    sections: list[ExistingSectionInput] = []
+    od_mm: float | None = None
+    smys_mpa: float | None = None
+    material_grade: str | None = None
+    design_p: float | None = None
+    default_wt: float | None = None
+    default_cls: int | None = None
+
+    for sh in raw_sheets:
+        warnings.extend(sh.warnings)
+        od_mm = od_mm or sh.od_mm
+        smys_mpa = smys_mpa or sh.smys_mpa
+        material_grade = material_grade or sh.material_grade
+        design_p = design_p or sh.design_pressure_bar
+        default_cls = default_cls or sh.default_location_class
+        if default_wt is None and sh.wt_segments:
+            default_wt = sh.wt_segments[0].wall_thickness_mm
+
+        if not sh.points or len(sh.points) < 2:
+            warnings.append(
+                f"{sh.filename}{f' ({sh.section_name})' if sh.section_name else ''}: "
+                "Yeterli KP-kot noktası çıkarılamadı; manuel olarak girebilirsiniz."
+            )
+            continue
+
+        pts = sorted(sh.points, key=lambda pt: pt.kp_m)
+        s_kp = pts[0].kp_m
+        e_kp = pts[-1].kp_m
+        if e_kp <= s_kp:
+            continue
+        hs = pts[0].effective_elevation_m()
+        he = pts[-1].effective_elevation_m()
+        max_pt = max(pts, key=lambda pt: pt.effective_elevation_m())
+        min_pt = min(pts, key=lambda pt: pt.effective_elevation_m())
+
+        # Populate points with effective elevation if ground wasn't already chosen
+        sec_wt = list(sh.wt_segments)
+        sec_cls = sh.class_zones[0].location_class if sh.class_zones else None
+        sec_name = sh.section_name.strip() if sh.section_name else Path(sh.filename).stem
+        sections.append(
+            ExistingSectionInput(
+                section_no=len(sections) + 1,
+                name=sec_name,
+                source_file=sh.filename,
+                start_kp_m=round(s_kp, 3),
+                end_kp_m=round(e_kp, 3),
+                hs_m=round(hs, 3),
+                he_m=round(he, 3),
+                hmax_m=round(max_pt.effective_elevation_m(), 3),
+                hmin_m=round(min_pt.effective_elevation_m(), 3),
+                hmax_kp_m=round(max_pt.kp_m, 3),
+                hmin_kp_m=round(min_pt.kp_m, 3),
+                location_class=sec_cls,
+                wt_segments=sec_wt,
+                points=pts,
+                features=list(sh.features),
+                water_sources=list(sh.water_sources),
+                confidence=round(sh.confidence, 3),
+                warnings=list(sh.warnings),
+                manual_override=False,
+            )
+        )
+
+    sections.sort(key=lambda s: (s.start_kp_m, s.section_no))
+    renumbered = [sec.model_copy(update={"section_no": i + 1}) for i, sec in enumerate(sections)]
+    detected_meta: dict[str, object] = {
+        "od_mm": od_mm,
+        "smys_mpa": smys_mpa,
+        "material_grade": material_grade,
+        "design_pressure_bar": design_p,
+        "default_wall_thickness_mm": default_wt,
+        "default_location_class": default_cls,
+    }
+    return renumbered, detected_meta, list(dict.fromkeys(warnings))

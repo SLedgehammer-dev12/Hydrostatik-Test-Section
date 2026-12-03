@@ -17,6 +17,7 @@ from starlette.concurrency import run_in_threadpool
 
 from section_engine.domain import (
     ElevationPoint,
+    ExistingSectionInput,
     HorizontalCurve,
     KmzCrsConfig,
     LocationClassZone,
@@ -27,6 +28,7 @@ from section_engine.domain import (
     WallThicknessSegment,
     WaterSourcePoint,
     evaluate_custom_splits,
+    evaluate_existing_sections,
     load_turkey_locations,
     optimize_sections,
     populate_3d_alignment,
@@ -42,7 +44,7 @@ from section_engine.exporters import (
     export_pdf_bytes,
     preview_kmz_coordinates,
 )
-from section_engine.parsers import SheetSummary, parse_and_merge_files
+from section_engine.parsers import SheetSummary, parse_and_merge_files, parse_existing_section_files
 from section_engine.parsers.dwg_dxf_parser import find_dwg2dxf_binary
 from section_engine.storage import ProjectStore
 from section_engine.updater import (
@@ -104,6 +106,29 @@ class ExportRequest(BaseModel):
 class KmzPreviewRequest(BaseModel):
     profile: PipelineProfile
     crs_config: KmzCrsConfig | None = None
+
+
+class AuditParseResponse(BaseModel):
+    sections: list[ExistingSectionInput]
+    detected_metadata: dict[str, Any] = Field(default_factory=dict)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class AuditEvaluateRequest(BaseModel):
+    project_name: str = "Mevcut Bölüm Kontrolü"
+    od_mm: float = Field(406.4, gt=0)
+    default_wall_thickness_mm: float = Field(6.4, gt=0)
+    smys_mpa: float = Field(415.0, gt=0)
+    material_grade: str = "API 5L X60"
+    design_pressure_bar: float = Field(75.0, gt=0)
+    default_location_class: int = Field(1, ge=1, le=4)
+    sections: list[ExistingSectionInput]
+    policy: SectioningPolicy = Field(default_factory=SectioningPolicy)
+
+
+class AuditEvaluateResponse(BaseModel):
+    profile: PipelineProfile
+    plan: SectioningPlanResult
 
 
 def _build_demo_profile() -> PipelineProfile:
@@ -302,11 +327,8 @@ def _sanitize_upload_filename(orig_name: str, idx: int) -> str:
     return cleaned
 
 
-@app.post("/api/parse", response_model=ParseResponse)
-async def parse_uploaded_files(
-    files: list[UploadFile] = File(...),
-    project_name: str = Form("Boru Hattı Projesi"),
-) -> ParseResponse:
+async def _run_on_uploaded_files(files: list[UploadFile], worker, *args, **kwargs):
+    """Stream uploaded files into an isolated temporary directory and invoke `worker` on them."""
     if not files:
         raise HTTPException(status_code=400, detail="En az bir pafta veya profil dosyası yükleyin.")
     if len(files) > MAX_UPLOAD_FILES:
@@ -349,9 +371,7 @@ async def parse_uploaded_files(
             tmp_paths.append((dest, orig_name))
 
         try:
-            profile, summaries = await run_in_threadpool(
-                parse_and_merge_files, tmp_paths, project_name=project_name
-            )
+            return await run_in_threadpool(worker, tmp_paths, *args, **kwargs)
         except HTTPException:
             raise
         except ValueError as exc:
@@ -361,11 +381,34 @@ async def parse_uploaded_files(
         except Exception as exc:
             raise HTTPException(status_code=422, detail=f"Dosya okunamadı: {exc}") from exc
 
+
+@app.post("/api/parse", response_model=ParseResponse)
+async def parse_uploaded_files(
+    files: list[UploadFile] = File(...),
+    project_name: str = Form("Boru Hattı Projesi"),
+) -> ParseResponse:
+    profile, summaries = await _run_on_uploaded_files(
+        files, parse_and_merge_files, project_name=project_name
+    )
     return ParseResponse(
         profile=profile,
         sheets=summaries,
         has_multiple_wall_thicknesses=profile.has_multiple_wall_thicknesses,
         distinct_wall_thicknesses=profile.distinct_wall_thicknesses,
+    )
+
+
+@app.post("/api/audit/parse-sections", response_model=AuditParseResponse)
+async def audit_parse_sections(
+    files: list[UploadFile] = File(...),
+) -> AuditParseResponse:
+    sections, detected_meta, warnings = await _run_on_uploaded_files(
+        files, parse_existing_section_files
+    )
+    return AuditParseResponse(
+        sections=sections,
+        detected_metadata=detected_meta,
+        warnings=warnings,
     )
 
 
@@ -408,6 +451,21 @@ def optimize(req: OptimizeRequest) -> SectioningPlanResult:
 @app.post("/api/evaluate", response_model=SectioningPlanResult)
 def evaluate(req: EvaluateRequest) -> SectioningPlanResult:
     return _run_or_http_error(evaluate_custom_splits, req.profile, req.split_kps, req.policy)
+
+
+@app.post("/api/audit/evaluate", response_model=AuditEvaluateResponse)
+def audit_evaluate(req: AuditEvaluateRequest) -> AuditEvaluateResponse:
+    pipe_spec = {
+        "project_name": req.project_name,
+        "od_mm": req.od_mm,
+        "default_wall_thickness_mm": req.default_wall_thickness_mm,
+        "smys_mpa": req.smys_mpa,
+        "material_grade": req.material_grade,
+        "design_pressure_bar": req.design_pressure_bar,
+        "default_location_class": req.default_location_class,
+    }
+    profile, plan = _run_or_http_error(evaluate_existing_sections, pipe_spec, req.sections, req.policy)
+    return AuditEvaluateResponse(profile=profile, plan=plan)
 
 
 @app.post("/api/export/excel")
