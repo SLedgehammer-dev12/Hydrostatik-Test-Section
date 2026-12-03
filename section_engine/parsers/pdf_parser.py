@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import io
 import math
 import re
 from pathlib import Path
 
 import fitz  # PyMuPDF
+from PIL import Image, ImageOps
 
 from section_engine.domain.models import (
     ElevationPoint,
@@ -38,10 +40,36 @@ from .common import (
 )
 from .image_parser import (
     _DEFAULT_OCR_TEXT_FN,
+    ocr_profile_band_image,
     run_offline_ocr_on_image_bytes,
     run_offline_ocr_tokens,
     tokens_to_lines,
 )
+
+
+def _ocr_pdf_profile_band(
+    page: fitz.Page, filename: str
+) -> tuple[list[ElevationPoint], str, list[str], str]:
+    """Render the profile table band (x=3%..92%, y=60%..94%) at high DPI (160..220 DPI) and run 2D tiled OCR."""
+    rect = page.rect
+    clip = fitz.Rect(
+        rect.x0 + rect.width * 0.03,
+        rect.y0 + rect.height * 0.60,
+        rect.x0 + rect.width * 0.92,
+        rect.y0 + rect.height * 0.94,
+    )
+    est_px = max(1.0, (clip.width * 220.0 / 72.0) * (clip.height * 220.0 / 72.0))
+    band_dpi = 220 if est_px <= 45_000_000 else max(160, int(220.0 * math.sqrt(45_000_000.0 / est_px)))
+    pix = page.get_pixmap(dpi=band_dpi, clip=clip)
+    with Image.open(io.BytesIO(pix.tobytes("png"))) as raw_im:
+        band_img = ImageOps.autocontrast(raw_im.convert("RGB"), cutoff=1)
+    band_tokens, engine_used, _warn = ocr_profile_band_image(band_img)
+    if not band_tokens:
+        return ([], "", [], engine_used)
+    band_text = tokens_to_lines(band_tokens)
+    sp_pts, _, _, _, _ = extract_profile_from_tokens(band_tokens, filename)
+    clean_pts, san_warns = sanitize_profile_points(sp_pts, filename)
+    return (clean_pts, band_text, san_warns, engine_used)
 
 
 def _normalized_page_words(page: fitz.Page) -> list[tuple]:
@@ -926,6 +954,8 @@ def parse_pdf_file(file_path: str | Path, original_name: str | None = None) -> P
                 )
 
                 draw_count = len(page.get_drawings())
+                warn_start_idx = len(warnings)
+                page_got_vec_pts = False
 
                 def _accept_shx_candidate(cands: list[ElevationPoint], extra_warns: list[str] | None = None) -> bool:
                     if not cands:
@@ -960,28 +990,47 @@ def parse_pdf_file(file_path: str | Path, original_name: str | None = None) -> P
                 band_pts = _extract_vector_text_bands_from_words(words, filename)
                 if len(band_pts) >= 5 and _accept_shx_candidate(band_pts):
                     has_vector_pts = True
+                    page_got_vec_pts = True
                 elif not (draw_count > 5000 and len(band_pts) >= 5):
                     pts, warn = _extract_vector_profile_from_page(page, filename, words=words)
                     if len(pts) >= 2 and _accept_shx_candidate(pts, warn):
                         has_vector_pts = True
+                        page_got_vec_pts = True
                     else:
                         col_pts = _extract_columnar_km_kot_table(words, filename)
                         if len(col_pts) >= 2 and _accept_shx_candidate(col_pts):
                             has_vector_pts = True
-                        else:
+                            page_got_vec_pts = True
+                        elif draw_count <= 5000:
                             cand_pts, _, _, _, _ = extract_profile_from_tokens(word_tokens, filename)
                             if len(cand_pts) < 2:
                                 cand_pts = _extract_tabular_lines(page_txt, filename)
                             if cand_pts and _accept_shx_candidate(cand_pts):
                                 has_vector_pts = True
+                                page_got_vec_pts = True
+
+                if not page_got_vec_pts and draw_count > 5000:
+                    ocr_band_pts, ocr_band_txt, ocr_san_warns, _eng = _ocr_pdf_profile_band(page, filename)
+                    if len(ocr_band_pts) >= 5:
+                        del warnings[warn_start_idx:]
+                        points.extend(ocr_band_pts)
+                        has_ocr_pts = True
+                        if ocr_band_txt:
+                            all_text_parts.append(ocr_band_txt)
+                            feature_text_parts.append(ocr_band_txt)
+                        warnings.extend(ocr_san_warns)
+                        warnings.append(
+                            f"{filename} (Sayfa {page_idx + 1}): SHX vektör çizimli profil bandı "
+                            f"yüksek çözünürlüklü parçalı OCR ile okundu ({len(ocr_band_pts)} nokta)."
+                        )
             else:
                 # Scanned PDF -> dynamic DPI scaling to cap A0/A1 page RAM, then offline OCR
                 rect = page.rect
-                est_px = max(1.0, (rect.width * 220.0 / 72.0) * (rect.height * 220.0 / 72.0))
-                render_dpi = 220 if est_px <= 36_000_000 else max(110, int(220.0 * math.sqrt(36_000_000.0 / est_px)))
-                pix = page.get_pixmap(dpi=render_dpi)
-                png_bytes = pix.tobytes("png")
                 if run_offline_ocr_on_image_bytes is not _DEFAULT_OCR_TEXT_FN:
+                    est_px = max(1.0, (rect.width * 220.0 / 72.0) * (rect.height * 220.0 / 72.0))
+                    render_dpi = 220 if est_px <= 36_000_000 else max(110, int(220.0 * math.sqrt(36_000_000.0 / est_px)))
+                    pix = page.get_pixmap(dpi=render_dpi)
+                    png_bytes = pix.tobytes("png")
                     ocr_text = run_offline_ocr_on_image_bytes(png_bytes)
                     if ocr_text:
                         all_text_parts.append(ocr_text)
@@ -994,21 +1043,43 @@ def parse_pdf_file(file_path: str | Path, original_name: str | None = None) -> P
                                 warnings.extend(san_warns)
                                 has_ocr_pts = True
                 else:
-                    ocr_tokens, _eng, ocr_warn = run_offline_ocr_tokens(png_bytes)
-                    if ocr_tokens:
-                        grouped_lines = tokens_to_lines(ocr_tokens)
-                        all_text_parts.append(grouped_lines)
-                        feature_text_parts.append(grouped_lines)
-                        sp_pts, _, _, _, _ = extract_profile_from_tokens(ocr_tokens, filename)
-                        cand_pts = sp_pts if len(sp_pts) >= 2 else _extract_tabular_lines(grouped_lines, filename)
-                        if cand_pts:
-                            cand_pts, san_warns = sanitize_profile_points(cand_pts, filename)
+                    # Try high-DPI orientation-aware tiled profile-band OCR first
+                    band_pts, band_txt, band_warns, _eng = _ocr_pdf_profile_band(page, filename)
+                    if len(band_pts) >= 5:
+                        points.extend(band_pts)
+                        has_ocr_pts = True
+                        if band_txt:
+                            all_text_parts.append(band_txt)
+                            feature_text_parts.append(band_txt)
+                        warnings.extend(band_warns)
+                        # Fast full-page render (<= 16M px) to extract title-block metadata (OD/SMYS/Grade/DP)
+                        est_meta_px = max(1.0, (rect.width * 120.0 / 72.0) * (rect.height * 120.0 / 72.0))
+                        meta_dpi = 120 if est_meta_px <= 16_000_000 else max(72, int(120.0 * math.sqrt(16_000_000.0 / est_meta_px)))
+                        meta_pix = page.get_pixmap(dpi=meta_dpi)
+                        meta_tokens, _, _ = run_offline_ocr_tokens(meta_pix.tobytes("png"))
+                        if meta_tokens:
+                            meta_lines = tokens_to_lines(meta_tokens)
+                            all_text_parts.append(meta_lines)
+                            feature_text_parts.append(meta_lines)
+                    else:
+                        est_px = max(1.0, (rect.width * 220.0 / 72.0) * (rect.height * 220.0 / 72.0))
+                        render_dpi = 220 if est_px <= 36_000_000 else max(110, int(220.0 * math.sqrt(36_000_000.0 / est_px)))
+                        pix = page.get_pixmap(dpi=render_dpi)
+                        ocr_tokens, _eng, ocr_warn = run_offline_ocr_tokens(pix.tobytes("png"))
+                        if ocr_tokens:
+                            grouped_lines = tokens_to_lines(ocr_tokens)
+                            all_text_parts.append(grouped_lines)
+                            feature_text_parts.append(grouped_lines)
+                            sp_pts, _, _, _, _ = extract_profile_from_tokens(ocr_tokens, filename)
+                            cand_pts = sp_pts if len(sp_pts) >= 2 else _extract_tabular_lines(grouped_lines, filename)
                             if cand_pts:
-                                points.extend(cand_pts)
-                                warnings.extend(san_warns)
-                                has_ocr_pts = True
-                    elif ocr_warn:
-                        warnings.append(f"{filename} (Sayfa {page_idx + 1}): {ocr_warn}")
+                                cand_pts, san_warns = sanitize_profile_points(cand_pts, filename)
+                                if cand_pts:
+                                    points.extend(cand_pts)
+                                    warnings.extend(san_warns)
+                                    has_ocr_pts = True
+                        elif ocr_warn:
+                            warnings.append(f"{filename} (Sayfa {page_idx + 1}): {ocr_warn}")
 
     if has_vector_pts and has_ocr_pts:
         parser_mode = "pdf_mixed"

@@ -19,7 +19,7 @@ WT_PATTERN = re.compile(
     r"(?i)(?:wt|w\.t\.|s\.t\.|et\s*kal[ıi]nl[ıi][ğg][ıi]|wall\s*thickness)?\s*[:=]?\s*(?<![\d.,])(\d{1,2}(?:[.,]\d{1,2})?)\s*mm\b"
 )
 LABELED_WT_PATTERN = re.compile(
-    r"(?i)(?:wt|w\.t\.|s\.t\.|et\s*kal[ıi]nl[ıi][ğg\u00b7]?[ıi]|kal[ıi]nl[ıi][ğg\u00b7]?[ıi]|wall\s*thickness)\s*[:=]?\s*(?<![\d.,])(\d{1,2}(?:[.,]\d{1,2})?)\s*mm\b"
+    r"(?i)(?:(?:wt|w\.t\.|s\.t\.|et\s*kal[ıi]nl[ıi][ğg\u00b7]?[ıi]|kal[ıi]nl[ıi][ğg\u00b7]?[ıi]|wall\s*thickness)|(?<![a-zA-Z])t)\s*[:=]?\s*(?<![\d.,])(\d{1,2}(?:[.,]\d{1,2})?)\s*mm\b"
 )
 OD_PATTERN = re.compile(
     r"(?i)(?:od|d[ıi][şs]\s*[çc]ap|pipe\s*diameter|dp(?:\s*\([^)]+\))?)\s*[:=]?\s*(?:\d+\s*[\"”]\s*\()?\s*(\d{2,4}(?:[.,]\d{1,2})?)\s*mm"
@@ -213,7 +213,12 @@ def is_interdistance_or_depth_band(vals: list[float]) -> bool:
         return True
     if n >= 6 and (p85 - p15) <= 0.6 and 0.0 <= svals[0] and median_v <= 105.0:
         return True
-    if n >= 10 and svals[0] >= 18.0 and p15 >= 19.5 and median_v <= 22.0 and svals[-1] <= 26.0 and (p85 - p15) <= 2.5:
+    if n >= 10 and p15 >= 19.2 and median_v <= 22.5 and p85 <= 24.0 and (p85 - p15) <= 2.5:
+        return True
+    near_20 = sum(1 for v in svals if 19.7 <= v <= 20.8)
+    if n >= 10 and near_20 >= int(0.45 * n) and p85 <= 21.5:
+        return True
+    if n >= 10 and p15 >= 0.5 and median_v <= 3.5 and p85 <= 4.5 and (p85 - p15) <= 2.5:
         return True
     return False
 
@@ -434,101 +439,333 @@ class OcrToken:
         return 0.5 * (self.y0 + self.y1)
 
 
+def _parse_ocr_elevation(raw: str) -> float | None:
+    """Parse an OCR numeric token into a plausible elevation, repairing ':'/';'/space decimal glitches."""
+    if not raw:
+        return None
+    s = raw.strip().strip("/|\\").strip()
+    if not s or len(s.replace(" ", "")) > 10:
+        return None
+    up = s.upper()
+    if any(ch in s for ch in ("+", "%", "=")) or any(
+        kw in up for kw in ("LM", "STP", "OHM", "PAFTA", "M-")
+    ):
+        return None
+    if re.search(r"[A-Za-zÇĞİÖŞÜçğıöşü]", s):
+        return None
+    # Repair common OCR decimal-dot misreads like '31:38', '31;38', or '66 90'
+    m_sep = re.fullmatch(r"(-?\d{1,4})\s*[:; ]\s*(\d{1,3})", s)
+    if m_sep:
+        s = f"{m_sep.group(1)}.{m_sep.group(2)}"
+    val = parse_number(s)
+    if val is not None and -150.0 <= val <= 4200.0:
+        return val
+    return None
+
+
+def _fit_monotonic_kp_line(
+    items: list[tuple[OcrToken, float]], tol_kp_m: float = 60.0
+) -> tuple[list[tuple[OcrToken, float]], float, float] | None:
+    """Fit linear X -> KP(m) consensus line (RANSAC-style) rejecting stray OCR/adjacent-sheet KP tokens."""
+    if len(items) < 3:
+        return None
+    pts = sorted(items, key=lambda pair: pair[0].cx)
+    n = len(pts)
+    step = max(1, n // 45)
+    sample_idx = list(range(0, n, step))
+    if sample_idx[-1] != n - 1:
+        sample_idx.append(n - 1)
+
+    best_inliers: list[tuple[OcrToken, float]] = []
+    best_model: tuple[float, float] | None = None
+    for a_i, i in enumerate(sample_idx):
+        xi, ki = pts[i][0].cx, pts[i][1]
+        for j in sample_idx[a_i + 1 :]:
+            xj, kj = pts[j][0].cx, pts[j][1]
+            dx = xj - xi
+            if dx <= 40.0:
+                continue
+            slope = (kj - ki) / dx
+            if not (0.02 <= slope <= 15.0):
+                continue
+            intercept = ki - slope * xi
+            cnt = 0
+            for tok, kp in pts:
+                if abs(kp - (slope * tok.cx + intercept)) <= tol_kp_m:
+                    cnt += 1
+            if cnt > len(best_inliers):
+                best_model = (slope, intercept)
+                best_inliers = [
+                    (tok, kp) for tok, kp in pts if abs(kp - (slope * tok.cx + intercept)) <= tol_kp_m
+                ]
+
+    if best_model is None or len(best_inliers) < 3:
+        return None
+
+    # Least-squares refit on consensus inliers
+    mx = sum(t.cx for t, _ in best_inliers) / len(best_inliers)
+    mk = sum(kp for _, kp in best_inliers) / len(best_inliers)
+    denom = sum((t.cx - mx) ** 2 for t, _ in best_inliers)
+    if denom > 1e-6:
+        slope = sum((t.cx - mx) * (kp - mk) for t, kp in best_inliers) / denom
+        intercept = mk - slope * mx
+    else:
+        slope, intercept = best_model
+    if not (0.02 <= slope <= 15.0):
+        slope, intercept = best_model
+
+    final_raw = [
+        (tok, kp) for tok, kp in pts if abs(kp - (slope * tok.cx + intercept)) <= tol_kp_m
+    ]
+    if len(final_raw) < 3:
+        return None
+
+    # Deduplicate near-identical X positions keeping closest to fitted KP line
+    dedup: list[tuple[OcrToken, float]] = []
+    for tok, kp in final_raw:
+        err = abs(kp - (slope * tok.cx + intercept))
+        if not dedup or abs(tok.cx - dedup[-1][0].cx) > 12.0:
+            dedup.append((tok, kp))
+        else:
+            prev_tok, prev_kp = dedup[-1]
+            if err < abs(prev_kp - (slope * prev_tok.cx + intercept)):
+                dedup[-1] = (tok, kp)
+    return (dedup, slope, intercept) if len(dedup) >= 3 else None
+
+
 def extract_profile_from_tokens(
     tokens: list[OcrToken],
     filename: str,
 ) -> tuple[list[ElevationPoint], list[LocationClassZone], list[WaterSourcePoint], list[SpecialFeature], float]:
     """
     Reconstruct horizontal Y-bands and X-column KP->Elevation alignments from 2D OCR/PDF tokens.
-    Falls back cleanly if no horizontal KP band exists.
+    Filters out interdistance (ARA MESAFE) rows, supports plain-meter KP rows, and interpolates missing KPs.
     """
     if not tokens:
         return ([], [], [], [], 0.0)
 
     kp_tokens: list[tuple[OcrToken, float]] = []
     for tok in tokens:
+        if "TO" in tok.text.upper() or "TF" in tok.text.upper():
+            continue
         kp = parse_kp_to_m(tok.text)
         if kp is not None:
             kp_tokens.append((tok, kp))
 
-    if len(kp_tokens) < 3:
-        return ([], [], [], [], 0.0)
+    # Determine stroke thickness tolerance from KP tokens or numeric tokens
+    ref_toks = [t for t, _ in kp_tokens] if kp_tokens else tokens
+    stroke_hs = sorted(
+        (min(t.y1 - t.y0, t.x1 - t.x0) if (t.y1 - t.y0) > 1.8 * max(1.0, t.x1 - t.x0) else (t.y1 - t.y0))
+        for t in ref_toks
+        if t.y1 > t.y0 and t.x1 > t.x0
+    )
+    med_h = stroke_hs[len(stroke_hs) // 2] if stroke_hs else 14.0
+    tol_y = max(20.0, min(65.0, med_h * 1.8))
 
-    # Cluster KP tokens sharing a horizontal Y-band (within max(18 px, 1.5 * median height))
-    heights = sorted((t.y1 - t.y0) for t, _ in kp_tokens if t.y1 > t.y0)
-    tol_y = max(18.0, (heights[len(heights) // 2] * 1.8) if heights else 18.0)
+    def _cluster_y(items: list[tuple[OcrToken, float]]) -> list[list[tuple[OcrToken, float]]]:
+        rows: list[list[tuple[OcrToken, float]]] = []
+        for it in sorted(items, key=lambda pair: pair[0].cy):
+            placed = False
+            for r in rows:
+                if abs(it[0].cy - r[0][0].cy) <= tol_y:
+                    r.append(it)
+                    placed = True
+                    break
+            if not placed:
+                rows.append([it])
+        return rows
 
-    kp_rows: list[list[tuple[OcrToken, float]]] = []
-    for item in sorted(kp_tokens, key=lambda pair: pair[0].cy):
-        placed = False
-        for row in kp_rows:
-            if abs(item[0].cy - row[0][0].cy) <= tol_y:
-                row.append(item)
-                placed = True
-                break
-        if not placed:
-            kp_rows.append([item])
+    def _score_kp_candidate(
+        inliers: list[tuple[OcrToken, float]], prefer_count: bool = True
+    ) -> tuple[int, float, float]:
+        row_y = sum(t.cy for t, _ in inliers) / len(inliers)
+        row_min_x = inliers[0][0].cx
+        left_lbl = " ".join(
+            tok.text.upper()
+            for tok in tokens
+            if tok.cx < row_min_x + 250.0 and abs(tok.cy - row_y) <= 2.5 * tol_y
+        )
+        score = 0
+        has_egik = "EĞİK" in left_lbl or "EGIK" in left_lbl or "SLOPE" in left_lbl
+        if ("YATAY" in left_lbl or "TOPLAM" in left_lbl) and not has_egik:
+            score += 1000
+        elif has_egik:
+            score -= 1000
+        if prefer_count:
+            return (score, float(len(inliers)), -inliers[0][1])
+        return (score, -inliers[0][1], float(len(inliers)))
 
-    best_kp_row = max(kp_rows, key=len)
+    best_kp_row: list[tuple[OcrToken, float]] = []
+    kp_slope = 0.0
+    kp_intercept = 0.0
+    best_rank: tuple[int, float, float] | None = None
+
+    if len(kp_tokens) >= 3:
+        for row in _cluster_y(kp_tokens):
+            if len(row) < 3:
+                continue
+            fit = _fit_monotonic_kp_line(row, tol_kp_m=60.0)
+            if fit is None:
+                continue
+            inliers, s_k, i_k = fit
+            rank = _score_kp_candidate(inliers, prefer_count=True)
+            if best_rank is None or rank > best_rank:
+                best_rank = rank
+                best_kp_row = inliers
+                kp_slope, kp_intercept = s_k, i_k
+
+    # Fallback: plain-meter monotonic KP rows (e.g. '120.00, 140.00, ..., 4000.00' in hybrid-SHX sheets)
+    if len(best_kp_row) < 5:
+        plain_candidates: list[tuple[OcrToken, float]] = []
+        for tok in tokens:
+            if "+" in tok.text or "%" in tok.text or "=" in tok.text:
+                continue
+            if re.search(r"[A-Za-zÇĞİÖŞÜçğıöşü]", tok.text):
+                continue
+            v = parse_number(tok.text)
+            if v is not None and 0.0 <= v <= 200_000.0:
+                plain_candidates.append((tok, v))
+        plain_best: list[tuple[OcrToken, float]] = []
+        plain_rank: tuple[int, float, float] | None = None
+        plain_slope, plain_intercept = 0.0, 0.0
+        for row in _cluster_y(plain_candidates):
+            if len(row) < 8:
+                continue
+            vals = [v for _, v in row]
+            if is_interdistance_or_depth_band(vals):
+                continue
+            fit = _fit_monotonic_kp_line(row, tol_kp_m=60.0)
+            if fit is None:
+                continue
+            inliers, s_k, i_k = fit
+            if len(inliers) >= max(8, int(len(row) * 0.55)) and (inliers[-1][1] - inliers[0][1]) >= 500.0:
+                rank = _score_kp_candidate(inliers, prefer_count=False)
+                if plain_rank is None or rank > plain_rank:
+                    plain_rank = rank
+                    plain_best = inliers
+                    plain_slope, plain_intercept = s_k, i_k
+        if len(plain_best) > len(best_kp_row):
+            best_kp_row = plain_best
+            kp_slope, kp_intercept = plain_slope, plain_intercept
+
     if len(best_kp_row) < 3:
         return ([], [], [], [], 0.0)
-    best_kp_row.sort(key=lambda pair: pair[0].cx)
 
-    # Determine characteristic X spacing to align numeric elevation rows above/below KP band
-    x_spans = [
+    x_min_kp = best_kp_row[0][0].cx
+    x_max_kp = best_kp_row[-1][0].cx
+    dxs = sorted(
         best_kp_row[i + 1][0].cx - best_kp_row[i][0].cx
         for i in range(len(best_kp_row) - 1)
         if best_kp_row[i + 1][0].cx > best_kp_row[i][0].cx + 2.0
-    ]
-    tol_x = max(25.0, min(90.0, (sum(x_spans) / len(x_spans)) * 0.35)) if x_spans else 35.0
+    )
+    median_dx = dxs[len(dxs) // 2] if dxs else 45.0
+    col_dx = (20.0 / kp_slope) if kp_slope > 0.0 else median_dx
+    tol_x = max(14.0, min(65.0, min(median_dx, col_dx) * 0.48))
+    pad_x = max(2.0 * median_dx, 800.0)
     kp_band_y = sum(t.cy for t, _ in best_kp_row) / len(best_kp_row)
+    max_y_dist = max(1400.0, 35.0 * tol_y)
 
-    # Collect numeric elevation candidate tokens near profile table (exclude KP tokens themselves)
+    # Collect numeric elevation candidate tokens within profile X span
     kp_tok_ids = {id(t) for t, _ in best_kp_row}
     num_tokens: list[tuple[OcrToken, float]] = []
     for tok in tokens:
-        if id(tok) in kp_tok_ids or "+" in tok.text:
+        if id(tok) in kp_tok_ids:
             continue
-        if abs(tok.cy - kp_band_y) <= tol_y * 0.7:
+        if tok.cx < x_min_kp - pad_x - tol_x or tok.cx > x_max_kp + pad_x + tol_x:
             continue
-        val = parse_number(tok.text)
-        if val is not None and -100.0 <= val <= 3500.0:
+        dy = abs(tok.cy - kp_band_y)
+        if dy <= tol_y * 0.7 or dy > max_y_dist:
+            continue
+        val = _parse_ocr_elevation(tok.text)
+        if val is not None:
             num_tokens.append((tok, val))
 
-    # Cluster numeric rows in Y
-    elev_rows: list[list[tuple[OcrToken, float]]] = []
-    for item in sorted(num_tokens, key=lambda pair: pair[0].cy):
-        placed = False
-        for row in elev_rows:
-            if abs(item[0].cy - row[0][0].cy) <= tol_y:
-                row.append(item)
-                placed = True
-                break
-        if not placed:
-            elev_rows.append([item])
+    if not num_tokens:
+        return ([], [], [], [], 0.0)
 
-    # Pair KP row columns with best-aligned elevation rows
+    elev_rows = _cluster_y(num_tokens)
+
+    min_matches = max(3, int(len(best_kp_row) * 0.25))
+    # (row_y, median_val, match_count, [(cx, val, conf)])
+    elev_bands: list[tuple[float, float, int, list[tuple[float, float, float]]]] = []
+    for row in elev_rows:
+        if len(row) < min_matches:
+            continue
+        vals = [val for _, val in row]
+        if is_interdistance_or_depth_band(vals):
+            continue
+        # Reject monotonic linear chainage rows (e.g. EGIK MESAFE in meters) disguised as elevations
+        lin_fit = _fit_monotonic_kp_line(row, tol_kp_m=60.0)
+        if (
+            lin_fit is not None
+            and len(lin_fit[0]) >= max(6, int(len(row) * 0.6))
+            and (lin_fit[0][-1][1] - lin_fit[0][0][1]) >= 500.0
+        ):
+            continue
+        col_pts: list[tuple[float, float, float]] = [(tok.cx, val, tok.confidence) for tok, val in row]
+        matched = sum(
+            1
+            for kp_tok, _ in best_kp_row
+            if any(abs(cx - kp_tok.cx) <= tol_x for cx, _, _ in col_pts)
+        )
+        if matched >= min_matches:
+            row_y = sum(t.cy for t, _ in row) / len(row)
+            med_v = sorted(vals)[len(vals) // 2]
+            elev_bands.append((row_y, med_v, matched, col_pts))
+
+    if not elev_bands:
+        return ([], [], [], [], 0.0)
+
+    has_elevated = any(med > 40.0 for _, med, _, _ in elev_bands)
+    if has_elevated:
+        elev_bands = [
+            b for b in elev_bands if not (min(v for _, v, _ in b[3]) >= 0.0 and max(v for _, v, _ in b[3]) <= 35.0)
+        ]
+    if not elev_bands:
+        return ([], [], [], [], 0.0)
+
+    ground_pts: list[tuple[float, float, float]] = []
+    pipe_pts: list[tuple[float, float, float]] = []
+    if len(elev_bands) >= 2:
+        elev_bands.sort(key=lambda b: b[1])
+        best_pair = None
+        for i in range(len(elev_bands)):
+            for j in range(i + 1, len(elev_bands)):
+                low_b, high_b = elev_bands[i], elev_bands[j]
+                if abs(high_b[1] - low_b[1]) <= 25.0:
+                    score = (high_b[2] + low_b[2], -abs(high_b[1] - low_b[1]))
+                    if best_pair is None or score > best_pair[0]:
+                        best_pair = (score, high_b[3], low_b[3])
+        if best_pair is not None:
+            ground_pts, pipe_pts = best_pair[1], best_pair[2]
+        else:
+            ground_pts = max(elev_bands, key=lambda b: (b[2], b[1]))[3]
+    else:
+        ground_pts = elev_bands[0][3]
+
+    def _match_pt(pts_list: list[tuple[float, float, float]], target_x: float) -> tuple[float, float] | None:
+        if not pts_list:
+            return None
+        best = min(pts_list, key=lambda item: abs(item[0] - target_x))
+        return (best[1], best[2]) if abs(best[0] - target_x) <= tol_x else None
+
     points: list[ElevationPoint] = []
     confs: list[float] = []
-    col_matches: dict[int, list[tuple[float, float, float]]] = {i: [] for i in range(len(best_kp_row))}
-    for row in elev_rows:
-        if len(row) < max(2, len(best_kp_row) // 3):
+    matched_g_indices: set[int] = set()
+    for kp_tok, kp_val in best_kp_row:
+        g_hit = None
+        if ground_pts:
+            best_idx = min(range(len(ground_pts)), key=lambda idx: abs(ground_pts[idx][0] - kp_tok.cx))
+            if abs(ground_pts[best_idx][0] - kp_tok.cx) <= tol_x:
+                matched_g_indices.add(best_idx)
+                g_hit = (ground_pts[best_idx][1], ground_pts[best_idx][2])
+        p_hit = _match_pt(pipe_pts, kp_tok.cx)
+        if g_hit is None and p_hit is None:
             continue
-        row_y = sum(t.cy for t, _ in row) / len(row)
-        if abs(row_y - kp_band_y) > 350.0:
-            continue
-        for tok, val in row:
-            best_i = min(range(len(best_kp_row)), key=lambda i: abs(best_kp_row[i][0].cx - tok.cx))
-            if abs(best_kp_row[best_i][0].cx - tok.cx) <= tol_x:
-                col_matches[best_i].append((row_y, val, tok.confidence))
-
-    for i, (kp_tok, kp_val) in enumerate(best_kp_row):
-        vals = sorted(col_matches[i], key=lambda item: item[0])
-        if not vals:
-            continue
-        g_elev = vals[0][1]
-        p_elev = vals[1][1] if len(vals) > 1 and abs(vals[1][1] - g_elev) <= 15.0 else None
-        c_here = min(1.0, max(0.3, 0.5 * (kp_tok.confidence + vals[0][2])))
+        g_elev = g_hit[0] if g_hit is not None else p_hit[0]  # type: ignore[index]
+        e_conf = g_hit[1] if g_hit is not None else p_hit[1]  # type: ignore[index]
+        p_elev = p_hit[0] if (p_hit is not None and g_hit is not None and abs(p_hit[0] - g_elev) <= 15.0) else None
+        c_here = min(1.0, max(0.3, 0.5 * (kp_tok.confidence + e_conf)))
         confs.append(c_here)
         points.append(
             ElevationPoint(
@@ -540,8 +777,42 @@ def extract_profile_from_tokens(
             )
         )
 
+    # Interpolate KP via fitted linear mapper for elevation columns whose KP tick was missed by OCR
+    if kp_slope > 0.0 and ground_pts:
+        x_lo = x_min_kp - pad_x
+        x_hi = x_max_kp + pad_x
+        for idx, (gx, g_elev, g_conf) in enumerate(ground_pts):
+            if idx in matched_g_indices or gx < x_lo or gx > x_hi:
+                continue
+            est_kp = kp_slope * gx + kp_intercept
+            if est_kp < -5.0:
+                continue
+            est_kp = max(0.0, est_kp)
+            p_hit = _match_pt(pipe_pts, gx)
+            p_elev = p_hit[0] if (p_hit is not None and abs(p_hit[0] - g_elev) <= 15.0) else None
+            c_here = min(0.9, max(0.3, g_conf * 0.9))
+            confs.append(c_here)
+            points.append(
+                ElevationPoint(
+                    kp_m=round(est_kp, 2),
+                    ground_elev_m=round(g_elev, 3),
+                    pipe_elev_m=round(p_elev, 3) if p_elev is not None else None,
+                    source_file=filename,
+                    confidence=round(c_here, 3),
+                )
+            )
+
+    # Sort and deduplicate within 2.0 m (preferring direct KP-token matches with higher confidence)
+    points.sort(key=lambda p: (p.kp_m, -p.confidence))
+    dedup_pts: list[ElevationPoint] = []
+    for pt in points:
+        if not dedup_pts or abs(pt.kp_m - dedup_pts[-1].kp_m) > 2.0:
+            dedup_pts.append(pt)
+        elif dedup_pts[-1].pipe_elev_m is None and pt.pipe_elev_m is not None:
+            dedup_pts[-1] = pt
+
     avg_conf = sum(confs) / len(confs) if confs else 0.0
-    return (points, [], [], [], round(avg_conf, 3))
+    return (dedup_pts, [], [], [], round(avg_conf, 3))
 
 
 class SheetSummary(BaseModel):

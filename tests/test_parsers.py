@@ -1188,6 +1188,73 @@ def test_drive_sheet_regressions_notes_layer0_some_and_anchored_wt(tmp_path: pat
     assert mixed_curves[1].easting_m == 501100.0
 
 
+def test_scanned_band_ocr_improvements_and_ccw90_mapping():
+    from section_engine.parsers.common import LABELED_WT_PATTERN, OcrToken, extract_profile_from_tokens
+    from section_engine.parsers.image_parser import _map_ccw90_token
+
+    # 1) LABELED_WT_PATTERN captures BOTAŞ 'F=0.72/t=11.1 mm' annotations
+    m_wt = LABELED_WT_PATTERN.search("F=0.72/t=11.1 mm")
+    assert m_wt is not None and m_wt.group(1) == "11.1"
+
+    # 2) extract_profile_from_tokens skips ARA MESAFE=20.00, works >500 px apart, repairs '31:38'/'66 90', pairs ground+pipe
+    toks: list[OcrToken] = [
+        OcrToken(text="YATAY", confidence=0.9, x0=10.0, y0=1200.0, x1=90.0, y1=1225.0),
+        OcrToken(text="EĞİK", confidence=0.9, x0=10.0, y0=1320.0, x1=90.0, y1=1345.0),
+    ]
+    ground_strs = ["104.20", "108:50", "112 40", "116.80", "120.10"]
+    pipe_strs = ["102.60", "106.90", "110.80", "115.20", "118.50"]
+    for i in range(5):
+        xc = 200.0 + i * 160.0
+        # YATAY KP row at y=1210 (should win over EGIK at y=1330)
+        toks.append(OcrToken(text=f"4+{i * 20:03d}.00", confidence=0.95, x0=xc - 12, y0=1140.0, x1=xc + 12, y1=1280.0))
+        toks.append(OcrToken(text=f"4+{i * 20 + 80:03d}.00", confidence=0.95, x0=xc - 12, y0=1290.0, x1=xc + 12, y1=1370.0))
+        # ARA MESAFE = 20.00 row at y=1020 (must be rejected!)
+        toks.append(OcrToken(text="20.00", confidence=0.99, x0=xc - 10, y0=990.0, x1=xc + 10, y1=1050.0))
+        # Ground & pipe elevation rows > 500 px above KP row (y=600 and y=480)
+        toks.append(OcrToken(text=ground_strs[i], confidence=0.92, x0=xc - 10, y0=560.0, x1=xc + 10, y1=640.0))
+        toks.append(OcrToken(text=pipe_strs[i], confidence=0.92, x0=xc - 10, y0=440.0, x1=xc + 10, y1=520.0))
+
+    pts, _, _, _, conf = extract_profile_from_tokens(toks, "scan_band.pdf")
+    assert len(pts) == 5
+    assert [p.kp_m for p in pts] == [4000.0, 4020.0, 4040.0, 4060.0, 4080.0]
+    assert [p.ground_elev_m for p in pts] == [104.2, 108.5, 112.4, 116.8, 120.1]
+    assert [p.pipe_elev_m for p in pts] == [102.6, 106.9, 110.8, 115.2, 118.5]
+    assert conf > 0.85
+
+    # 3) Inverse +90 deg CCW mapping preserves strip X/Y coordinates
+    # Suppose strip has sw=1000, sh=500; rotated +90 CCW maps (sx=300..320, sy=100..200) -> (rx=100..200, ry=680..700)
+    mapped = _map_ccw90_token(OcrToken(text="4+020.00", confidence=0.95, x0=100.0, y0=680.0, x1=200.0, y1=700.0), strip_w=1000, offset_x=500.0)
+    assert mapped.x0 == 800.0 and mapped.x1 == 820.0
+    assert mapped.y0 == 100.0 and mapped.y1 == 200.0
+
+    # 4) Consensus KP line survives corrupted first KP token ('8+080' before '0+100..0+260') and interpolates missing KP tick
+    noisy_toks: list[OcrToken] = [
+        OcrToken(text="8+080.00", confidence=0.7, x0=188.0, y0=900.0, x1=212.0, y1=980.0),
+    ]
+    for i in range(1, 8):
+        xc = 200.0 + i * 160.0
+        if i != 4:
+            noisy_toks.append(OcrToken(text=f"0+{i * 20 + 80:03d}.00", confidence=0.95, x0=xc - 10, y0=900.0, x1=xc + 10, y1=980.0))
+        noisy_toks.append(OcrToken(text=f"{50.0 + i:.2f}", confidence=0.9, x0=xc - 10, y0=500.0, x1=xc + 10, y1=560.0))
+    n_pts, _, _, _, _ = extract_profile_from_tokens(noisy_toks, "noisy_first.pdf")
+    assert len(n_pts) == 7
+    assert n_pts[0].kp_m == pytest.approx(100.0, abs=1.0)
+    assert any(abs(p.kp_m - 160.0) <= 1.0 and abs(p.ground_elev_m - 54.0) < 0.1 for p in n_pts)
+
+    # 5) Plain-meter monotonic KP row (no '+' sign, e.g. 120.00..1120.00) works when '+' KPs are absent
+    plain_toks: list[OcrToken] = []
+    for i in range(10):
+        xc = 200.0 + i * 160.0
+        plain_toks.append(OcrToken(text=f"{120 + i * 100:.2f}", confidence=0.92, x0=xc - 10, y0=900.0, x1=xc + 10, y1=960.0))
+        plain_toks.append(OcrToken(text=f"{800.0 + i * 2.5:.2f}", confidence=0.92, x0=xc - 10, y0=500.0, x1=xc + 10, y1=560.0))
+    p_pts, _, _, _, _ = extract_profile_from_tokens(plain_toks, "plain_kp.pdf")
+    assert len(p_pts) == 10
+    assert [p.kp_m for p in p_pts[:3]] == [120.0, 220.0, 320.0]
+    assert [p.ground_elev_m for p in p_pts[:3]] == [800.0, 802.5, 805.0]
+
+
+
+
 
 
 

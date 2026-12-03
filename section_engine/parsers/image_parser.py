@@ -142,7 +142,7 @@ def _run_tokens_single_image(
     return ([], "none", warn)
 
 
-def _dedupe_tokens(tokens: list[OcrToken]) -> list[OcrToken]:
+def _dedupe_tokens(tokens: list[OcrToken], tol_px: float = 18.0) -> list[OcrToken]:
     """Merge duplicate tokens detected across overlapping tiles."""
     kept: list[OcrToken] = []
     for tok in sorted(tokens, key=lambda t: (-t.confidence, t.y0, t.x0)):
@@ -150,8 +150,8 @@ def _dedupe_tokens(tokens: list[OcrToken]) -> list[OcrToken]:
         for prev in kept:
             if (
                 prev.text == tok.text
-                and abs(prev.cx - tok.cx) <= 18.0
-                and abs(prev.cy - tok.cy) <= 18.0
+                and abs(prev.cx - tok.cx) <= tol_px
+                and abs(prev.cy - tok.cy) <= tol_px
             ):
                 duplicate = True
                 break
@@ -195,6 +195,124 @@ def _prepare_rgb_frame(frame: Image.Image) -> Image.Image:
     return ImageOps.autocontrast(rgb_img, cutoff=1)
 
 
+def _map_ccw90_token(t: OcrToken, strip_w: int, offset_x: float) -> OcrToken:
+    """Map an OcrToken from +90 deg CCW rotated strip back into band image coordinates."""
+    sx0 = offset_x + (strip_w - t.y1)
+    sx1 = offset_x + (strip_w - t.y0)
+    sy0 = t.x0
+    sy1 = t.x1
+    return OcrToken(
+        text=t.text,
+        confidence=t.confidence,
+        x0=min(sx0, sx1),
+        y0=min(sy0, sy1),
+        x1=max(sx0, sx1),
+        y1=max(sy0, sy1),
+    )
+
+
+def ocr_profile_band_image(
+    band_img: Image.Image, tmp_dir: Path | None = None
+) -> tuple[list[OcrToken], str, str | None]:
+    """
+    Slice a wide BOTAŞ profile-band image into overlapping 2D tiles (<= 1600x1500 px),
+    auto-detect 0° vs +90° CCW vertical text orientation on an interior tile,
+    and run tiled offline OCR across all tiles with deduplication.
+    """
+    bw, bh = band_img.size
+    if bw <= 0 or bh <= 0:
+        return ([], "none", "Boş profil bandı görseli.")
+
+    def _run_with_dir(work_dir: Path) -> tuple[list[OcrToken], str, str | None]:
+        tile_w = min(bw, 1600)
+        tile_h = min(bh, 1500)
+        step_x = 1350 if bw > tile_w else tile_w
+        step_y = 1200 if bh > tile_h else tile_h
+        tiles: list[tuple[int, int, int, int]] = []
+        y0 = 0
+        while y0 < bh:
+            y1 = min(bh, y0 + tile_h)
+            x0 = 0
+            while x0 < bw:
+                x1 = min(bw, x0 + tile_w)
+                tiles.append((x0, y0, x1, y1))
+                if x1 >= bw:
+                    break
+                x0 += step_x
+            if y1 >= bh:
+                break
+            y0 += step_y
+
+        def _shift_y(t: OcrToken, dy: float) -> OcrToken:
+            return OcrToken(
+                text=t.text,
+                confidence=t.confidence,
+                x0=t.x0,
+                y0=t.y0 + dy,
+                x1=t.x1,
+                y1=t.y1 + dy,
+            )
+
+        # Probe orientation (0 deg vs +90 deg CCW) on a central interior tile
+        target_cx, target_cy = bw * 0.45, bh * 0.45
+        probe_idx = min(
+            range(len(tiles)),
+            key=lambda i: abs(0.5 * (tiles[i][0] + tiles[i][2]) - target_cx)
+            + abs(0.5 * (tiles[i][1] + tiles[i][3]) - target_cy),
+        )
+        px0, py0, px1, py1 = tiles[probe_idx]
+        probe_crop = band_img.crop((px0, py0, px1, py1))
+        toks_0, eng_0, warn_0 = _run_tokens_single_image(
+            probe_crop, work_dir, offset_x=float(px0), offset_y=float(py0)
+        )
+        toks_90_raw, eng_90, warn_90 = _run_tokens_single_image(probe_crop.rotate(90, expand=True), work_dir)
+        toks_90 = [_shift_y(_map_ccw90_token(t, px1 - px0, float(px0)), float(py0)) for t in toks_90_raw]
+
+        def _num_kp_score(tlist: list[OcrToken]) -> int:
+            score = 0
+            for t in tlist:
+                raw = t.text.strip()
+                up = raw.upper()
+                if "TO" in up or "TF" in up:
+                    continue
+                if parse_kp_to_m(raw) is not None or re.fullmatch(r"-?\d{1,4}[.,: ]\d{1,3}", raw):
+                    score += 1
+            return score
+
+        score_0 = _num_kp_score(toks_0)
+        score_90 = _num_kp_score(toks_90)
+        use_ccw90 = score_90 > 0 and score_90 >= int(0.85 * score_0)
+        all_tokens: list[OcrToken] = list(toks_90 if use_ccw90 else toks_0)
+        engine_used = eng_90 if use_ccw90 else eng_0
+        last_warn = warn_90 if use_ccw90 else warn_0
+
+        for idx, (sx0, sy0, sx1, sy1) in enumerate(tiles):
+            if idx == probe_idx:
+                continue
+            crop = band_img.crop((sx0, sy0, sx1, sy1))
+            if use_ccw90:
+                raw_t, eng, warn = _run_tokens_single_image(crop.rotate(90, expand=True), work_dir)
+                toks = [_shift_y(_map_ccw90_token(t, sx1 - sx0, float(sx0)), float(sy0)) for t in raw_t]
+            else:
+                toks, eng, warn = _run_tokens_single_image(
+                    crop, work_dir, offset_x=float(sx0), offset_y=float(sy0)
+                )
+            if toks:
+                all_tokens.extend(toks)
+            if eng != "none" and engine_used == "none":
+                engine_used = eng
+            elif warn and last_warn is None:
+                last_warn = warn
+
+        deduped = _dedupe_tokens(all_tokens, tol_px=max(18.0, bw * 0.002))
+        return (deduped, engine_used, last_warn if not deduped else None)
+
+    if tmp_dir is not None:
+        return _run_with_dir(tmp_dir)
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+        return _run_with_dir(Path(td))
+
+
 def _ocr_single_rgb_frame(rgb_img: Image.Image, tmp_dir: Path) -> tuple[list[OcrToken], str, str | None]:
     w, h = rgb_img.size
     if w <= 2400 and h <= 2400:
@@ -226,31 +344,47 @@ def _ocr_single_rgb_frame(rgb_img: Image.Image, tmp_dir: Path) -> tuple[list[Ocr
         if y1 >= h:
             break
 
-    # Bottom profile band (bottom 40%): also run 90-degree clockwise pass for rotated vertical ticks
+    # Bottom profile band (bottom 40%): keep untiled -90 CW pass when w <= 3200, tiled 2D band OCR when wider
     band_y0 = int(h * 0.60)
     band_crop = rgb_img.crop((0, band_y0, w, h))
-    rot = band_crop.rotate(-90, expand=True)
-    rot_w, _rot_h = rot.size
-    rot_toks, eng_rot, _ = _run_tokens_single_image(rot, tmp_dir)
-    for t in rot_toks:
-        # Map rotated (90 deg CW: rx = bh - y, ry = x) coords back to original band image space
-        orig_x0 = t.y0
-        orig_x1 = t.y1
-        orig_y0 = band_y0 + (rot_w - t.x1)
-        orig_y1 = band_y0 + (rot_w - t.x0)
-        if parse_kp_to_m(t.text) is not None or parse_number(t.text) is not None:
-            all_tokens.append(
-                OcrToken(
-                    text=t.text,
-                    confidence=t.confidence,
-                    x0=min(orig_x0, orig_x1),
-                    y0=min(orig_y0, orig_y1),
-                    x1=max(orig_x0, orig_x1),
-                    y1=max(orig_y0, orig_y1),
+    if w > 3200:
+        band_toks, eng_band, _ = ocr_profile_band_image(band_crop, tmp_dir)
+        for t in band_toks:
+            if parse_kp_to_m(t.text) is not None or parse_number(t.text) is not None:
+                all_tokens.append(
+                    OcrToken(
+                        text=t.text,
+                        confidence=t.confidence,
+                        x0=t.x0,
+                        y0=t.y0 + float(band_y0),
+                        x1=t.x1,
+                        y1=t.y1 + float(band_y0),
+                    )
                 )
-            )
-    if eng_rot != "none" and engine_used == "none":
-        engine_used = eng_rot
+        if eng_band != "none" and engine_used == "none":
+            engine_used = eng_band
+    else:
+        rot = band_crop.rotate(-90, expand=True)
+        rot_w, _rot_h = rot.size
+        rot_toks, eng_rot, _ = _run_tokens_single_image(rot, tmp_dir)
+        for t in rot_toks:
+            orig_x0 = t.y0
+            orig_x1 = t.y1
+            orig_y0 = band_y0 + (rot_w - t.x1)
+            orig_y1 = band_y0 + (rot_w - t.x0)
+            if parse_kp_to_m(t.text) is not None or parse_number(t.text) is not None:
+                all_tokens.append(
+                    OcrToken(
+                        text=t.text,
+                        confidence=t.confidence,
+                        x0=min(orig_x0, orig_x1),
+                        y0=min(orig_y0, orig_y1),
+                        x1=max(orig_x0, orig_x1),
+                        y1=max(orig_y0, orig_y1),
+                    )
+                )
+        if eng_rot != "none" and engine_used == "none":
+            engine_used = eng_rot
 
     deduped = _dedupe_tokens(all_tokens)
     return (deduped, engine_used, last_warn if not deduped else None)
