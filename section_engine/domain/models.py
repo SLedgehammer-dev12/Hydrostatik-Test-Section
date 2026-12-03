@@ -95,6 +95,8 @@ class SpecialFeature(BaseModel):
     feature_type: FeatureType = "special_crossing"
     name: str
     typical_ref: str = ""
+    protection_type: str = ""
+    crossing_length_m: float | None = None
     force_split: bool = False
     forbid_header: bool = True
     isolate_pretest: bool = False

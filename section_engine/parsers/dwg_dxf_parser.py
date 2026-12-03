@@ -888,6 +888,90 @@ def _map_x_across_strips(
     return max(global_min_kp, min(global_max_kp, kp))
 
 
+_PROTECTION_CODE_RE = re.compile(r"^(CCW|LCW|CS|HDD|CASING)$", re.IGNORECASE)
+
+
+def _extract_protection_entries(space_texts: list[tuple[str, float, float, str]]) -> list[dict]:
+    """Pair crossing protection codes (CCW, LCW, CS, HDD, CASING) with their lengths on PR_OZEL_GECIS layers."""
+    codes: list[tuple[float, float, str]] = []
+    lengths: list[tuple[float, float, float]] = []
+
+    for layer, x, y, t in space_texts:
+        nl = _norm_layer(layer)
+        if ("OZEL_GECIS" not in nl and "OZELGECIS" not in nl) or "ADI" in nl:
+            continue
+        txt = t.strip()
+        m_code = _PROTECTION_CODE_RE.match(txt)
+        if m_code:
+            codes.append((x, y, m_code.group(1).upper()))
+            continue
+        m_len = re.fullmatch(r"(\d+(?:[.,]\d+)?)", txt)
+        if m_len:
+            try:
+                val = float(m_len.group(1).replace(",", "."))
+                if 3.0 <= val <= 500.0:
+                    lengths.append((x, y, val))
+            except ValueError:
+                pass
+
+    used_len_idx: set[int] = set()
+    entries: list[dict] = []
+    for cx, cy, code in sorted(codes, key=lambda c: c[0]):
+        best_idx = None
+        best_score = float("inf")
+        for idx, (lx, ly, _val) in enumerate(lengths):
+            if idx in used_len_idx:
+                continue
+            dx = abs(lx - cx)
+            dy = ly - cy
+            if dx <= 14.0 and -10.0 <= dy <= 45.0:
+                score = dx + (0.25 * abs(dy) if dy >= 0 else 10.0 + abs(dy))
+                if score < best_score:
+                    best_score = score
+                    best_idx = idx
+        length_m = None
+        if best_idx is not None:
+            used_len_idx.add(best_idx)
+            length_m = round(lengths[best_idx][2], 2)
+        entries.append({"x": cx, "y": cy, "code": code, "length_m": length_m})
+    return entries
+
+
+def _match_protection_entry(
+    ftype: str,
+    x: float,
+    entries: list[dict],
+    used_indices: set[int],
+) -> dict | None:
+    """Find nearest compatible protection entry along CAD X within +-30 units."""
+    preferred: dict[str, set[str]] = {
+        "wet_stream": {"CCW", "LCW", "HDD"},
+        "dry_stream": {"LCW", "CCW"},
+        "road": {"CS", "CASING"},
+        "highway": {"CS", "CASING"},
+        "railway": {"CASING", "CS"},
+        "hdd": {"HDD"},
+    }
+    pref_codes = preferred.get(ftype, set())
+    best_idx = None
+    best_score = float("inf")
+    for idx, entry in enumerate(entries):
+        if idx in used_indices:
+            continue
+        dx = abs(entry["x"] - x)
+        if dx > 30.0:
+            continue
+        compat_penalty = 0.0 if entry["code"] in pref_codes else 25.0
+        score = compat_penalty + dx
+        if score < best_score:
+            best_score = score
+            best_idx = idx
+    if best_idx is None:
+        return None
+    used_indices.add(best_idx)
+    return entries[best_idx]
+
+
 def _parse_botas_profile_bands(
     layout_spaces: list[tuple[str, object, list[tuple[str, float, float, str]]]],
     msp,
@@ -1007,6 +1091,8 @@ def _parse_botas_profile_bands(
     class_zones: list[LocationClassZone] = []
 
     for space_texts, mappers in space_mappers:
+        prot_entries = _extract_protection_entries(space_texts)
+        used_prot: set[int] = set()
         for layer, x, y, t in space_texts:
             nl = _norm_layer(layer)
             if any(kw in nl for kw in _NON_FEATURE_LAYER_KEYWORDS):
@@ -1023,13 +1109,23 @@ def _parse_botas_profile_bands(
                         dw in t_up for dw in ("YÖNÜ", "YONU", "YON", "İSTİKAMET", "ISTIKAMET", "TARAF")
                     ):
                         force_split = False
-                half_w = 15.0 if ftype not in {"pig_station", "valve_station"} else 0.0
+                matched_prot = _match_protection_entry(ftype, x, prot_entries, used_prot)
+                prot_code = matched_prot["code"] if matched_prot else ""
+                prot_len = matched_prot["length_m"] if matched_prot else None
+                half_w = (
+                    max(2.0, 0.5 * prot_len)
+                    if prot_len is not None
+                    else (15.0 if ftype not in {"pig_station", "valve_station"} else 0.0)
+                )
                 features.append(
                     SpecialFeature(
                         kp_start_m=round(max(min_kp, kp_m - half_w), 1),
                         kp_end_m=round(min(max_kp, kp_m + half_w), 1),
                         feature_type=ftype,
                         name=t.replace("_", " ").strip()[:60],
+                        typical_ref=prot_code,
+                        protection_type=prot_code,
+                        crossing_length_m=prot_len,
                         force_split=force_split,
                         forbid_header=forbid_header,
                         confidence=0.85,

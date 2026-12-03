@@ -280,6 +280,12 @@ def classify_feature_text(text: str) -> tuple[FeatureType, bool, bool] | None:
         return None
     if re.search(r"\b(?:bkz\.?|kurum\s+g[öo]r[üu][şs]leri|raporu\s+ile|bak[ıi]n[ıi]z)\b", low):
         return None
+    if re.search(
+        r"\b(?:yol\s+dolgusu|kamula[şs]t[ıi]rma\s+s[ıi]n[ıi]r\w*|kanal\s+kaz[ıi]\w*|"
+        r"tip\s+kesit\w*|tipik\s+(?:ge[çc]i[şs]\w*|dere|hat)|ge[çc]i[şs]\s+hakk[ıi])\b",
+        low,
+    ):
+        return None
     if re.search(r"\b(?:pig|launcher|receiver|pig istasyon\w*)\b", low):
         return ("pig_station", True, False)
     if re.search(r"\b(?:vana\w*|valve\w*|mlv|block valve|hat vanas\w*)\b", low):
@@ -290,13 +296,22 @@ def classify_feature_text(text: str) -> tuple[FeatureType, bool, bool] | None:
         return ("railway", False, True)
     if re.search(r"\b(?:otoyol\w*|karayol\w*|highway|devlet yolu|asfalt yol)\b", low):
         return ("highway", False, True)
-    if re.search(r"\b(?:sulu dere|sulama\s*kanal\w*|nehir|akarsu|ırmak|irmak|çay|cay|stream|river)\b", low):
+    if re.search(r"\b(?:sulu dere|ds[iı]\s*(?:sulama\s*)?kanal\w*|sulama\s*kanal\w*|nehir|akarsu|ırmak|irmak|çay|cay|stream|river)\b", low):
         return ("wet_stream", False, True)
-    if re.search(r"\b(?:kuru dere|dere|kanal\w*|canal|channel|bot typ pl 30)\b", low):
+    if re.search(r"\b(?:kuru dere|dere|kanal\w*|canal|channel|bot typ pl 0*30)\b", low):
         return ("dry_stream", False, True)
-    if re.search(r"\b(?:toprak yol|road|yol|yolu|bot typ pl 20)\b", low):
+    if re.search(r"\b(?:toprak yol|road|yol|yolu|bot typ pl 0*20)\b", low):
         return ("road", False, True)
     return None
+
+
+_INLINE_PROTECTION_RE = re.compile(r"\b(CCW|LCW|CS|HDD|CASING)\b", re.IGNORECASE)
+
+
+def extract_protection_code(text: str) -> str:
+    """Extract inline crossing protection code (`CCW`, `LCW`, `CS`, `HDD`, `CASING`) from a line."""
+    m = _INLINE_PROTECTION_RE.search(text or "")
+    return m.group(1).upper() if m else ""
 
 
 def deduplicate_features(
@@ -342,6 +357,12 @@ def deduplicate_features(
             feature_type=winner.feature_type,
             name=winner.name,
             typical_ref=winner.typical_ref or loser.typical_ref,
+            protection_type=winner.protection_type or loser.protection_type,
+            crossing_length_m=(
+                winner.crossing_length_m
+                if winner.crossing_length_m is not None
+                else loser.crossing_length_m
+            ),
             force_split=winner.force_split if (winner.force_split == loser.force_split) else (winner.force_split or loser.force_split),
             forbid_header=winner.forbid_header or loser.forbid_header,
             isolate_pretest=winner.isolate_pretest or loser.isolate_pretest,

@@ -1255,6 +1255,8 @@ def test_scanned_band_ocr_improvements_and_ccw90_mapping():
 
 def test_classify_feature_text_irrigation_and_drainage_canals():
     assert classify_feature_text("Sulama kanalı") == ("wet_stream", False, True)
+    assert classify_feature_text("DSİ Sulama Kanalı") == ("wet_stream", False, True)
+    assert classify_feature_text("DSİ Kanalı") == ("wet_stream", False, True)
     assert classify_feature_text("Drenaj kanalı") == ("dry_stream", False, True)
 
 
@@ -1394,6 +1396,70 @@ def test_parsers_prefer_egik_mesafe_over_yatay_mesafe(tmp_path: pathlib.Path):
     dxf_doc.saveas(str(dxf_path))
     cad = parse_cad_file(dxf_path)
     assert [p.kp_m for p in cad.points] == [0.0, 106.0, 212.0, 318.0, 424.0]
+
+
+def test_cad_extracts_protection_codes_and_crossing_lengths(tmp_path: Path):
+    import ezdxf
+    from section_engine.parsers.dwg_dxf_parser import parse_cad_file
+
+    doc = ezdxf.new()
+    msp = doc.modelspace()
+    msp.add_text("MESAFE", dxfattribs={"layer": "PR_YAZ", "insert": (10.0, -300.0)})
+    for i in range(6):
+        x = 200.0 + i * 200.0
+        kp_val = i * 200
+        msp.add_text(f"{kp_val // 1000}+{kp_val % 1000:03d}.00", dxfattribs={"layer": "PR_ENK_KM", "insert": (x, -300.0)})
+        msp.add_text(f"{800.0 + i * 5:.2f}", dxfattribs={"layer": "PR_ENK_Z", "insert": (x, -220.0)})
+
+    # Road + CS / 12.00
+    msp.add_text("TOPRAK_YOL", dxfattribs={"layer": "PR_OZELGECIS_ADI", "insert": (405.0, 200.0)})
+    msp.add_text("12.00", dxfattribs={"layer": "PR_OZEL_GECIS", "insert": (402.0, -170.0)})
+    msp.add_text("CS", dxfattribs={"layer": "PR_OZEL_GECIS", "insert": (402.0, -190.0)})
+
+    # Wet stream + CCW / 24.00
+    msp.add_text("SULU_DERE", dxfattribs={"layer": "PR_OZELGECIS_ADI", "insert": (705.0, 200.0)})
+    msp.add_text("24.00", dxfattribs={"layer": "PR_OZEL_GECIS", "insert": (700.0, -170.0)})
+    msp.add_text("CCW", dxfattribs={"layer": "PR_OZEL_GECIS", "insert": (700.0, -190.0)})
+
+    # Dry stream + LCW / 14.00
+    msp.add_text("KURU_DERE", dxfattribs={"layer": "PR_OZELGECIS_ADI", "insert": (1005.0, 200.0)})
+    msp.add_text("14.00", dxfattribs={"layer": "PR_OZEL_GECIS", "insert": (1001.0, -170.0)})
+    msp.add_text("LCW", dxfattribs={"layer": "PR_OZEL_GECIS", "insert": (1001.0, -190.0)})
+
+    dxf_path = tmp_path / "protection_codes.dxf"
+    doc.saveas(str(dxf_path))
+
+    sheet = parse_cad_file(dxf_path)
+    by_type = {f.feature_type: f for f in sheet.features}
+    assert by_type["road"].protection_type == "CS"
+    assert by_type["road"].crossing_length_m == 12.0
+    assert abs((by_type["road"].kp_end_m - by_type["road"].kp_start_m) - 12.0) < 0.2
+
+    assert by_type["wet_stream"].protection_type == "CCW"
+    assert by_type["wet_stream"].crossing_length_m == 24.0
+    assert abs((by_type["wet_stream"].kp_end_m - by_type["wet_stream"].kp_start_m) - 24.0) < 0.2
+
+    assert by_type["dry_stream"].protection_type == "LCW"
+    assert by_type["dry_stream"].crossing_length_m == 14.0
+    assert abs((by_type["dry_stream"].kp_end_m - by_type["dry_stream"].kp_start_m) - 14.0) < 0.2
+
+
+def test_bot_typ_pl_zero_padded_and_false_positive_filters():
+    from section_engine.parsers.common import classify_feature_text, extract_protection_code
+
+    assert classify_feature_text("BOT-TYP-PL-0020-3") == ("road", False, True)
+    assert classify_feature_text("BOT-TYP-PL-0030-2") == ("dry_stream", False, True)
+
+    assert classify_feature_text("Yol dolgusu-Denizel seki") is None
+    assert classify_feature_text("KARAYOLLARI KAMULAŞTIRMA SINIRI") is None
+    assert classify_feature_text("* Bu bölgelerde kısa mesafeli kanal kazıları yapılmalı") is None
+    assert classify_feature_text("YOL GEÇİŞİ TİP KESİTLERİ") is None
+
+    assert extract_protection_code("Toprak Yol (CS) Km:2+467.08") == "CS"
+    assert extract_protection_code("Sulu Dere CCW Km:3+200") == "CCW"
+    assert extract_protection_code("Kuru Dere LCW Km:4+100") == "LCW"
+
+
 
 
 

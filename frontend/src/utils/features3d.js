@@ -1,5 +1,11 @@
 import * as THREE from 'three';
 import { FEATURE_LABELS, formatKp } from './formatters.js';
+import {
+  classifyWaterCrossingVisual,
+  createMeanderParams,
+  resolveCrossingProtection,
+  sampleMeanderPoint,
+} from './waterCrossingGeometry.js';
 
 export function createLabelSprite(title, subtitle, accentHex, track) {
   const canvas = document.createElement('canvas');
@@ -112,6 +118,341 @@ function getSurfaceSpans(trenchMode, pipeRadius = 0.62, isTrueScale = false, isC
   return [{ zMin: -outer, zMax: outer }];
 }
 
+/**
+ * Return continuous Z span for over-pipe water crossings so water/canal never gets
+ * split by an open trench while keeping the `cutaway` front plane open.
+ */
+function getContinuousWaterSpans(trenchMode, isTrueScale = false, isCurved = false) {
+  const outer = isTrueScale ? 18.0 : isCurved ? 13.5 : 24.0;
+  const cutEdge = isTrueScale ? 0.02 : 0.03;
+  if (trenchMode === 'cutaway') {
+    return [{ zMin: cutEdge, zMax: outer }];
+  }
+  return [{ zMin: -outer, zMax: outer }];
+}
+
+/**
+ * Build a custom BufferGeometry ribbon following the deterministic meandering centerline x(z)
+ * with arc-length UV progression along `v` so flowing water textures follow river bends.
+ */
+function buildMeanderRibbon(
+  group,
+  zMin,
+  zMax,
+  params,
+  { leftOffsetFn, rightOffsetFn, yLeft, yRight, uvScaleV = 4.5, doubleSided = false },
+  material,
+  track,
+  receiveShadow = false
+) {
+  const lenZ = zMax - zMin;
+  if (lenZ <= 0.1) return;
+  const steps = Math.max(16, Math.round(lenZ * 1.4));
+  const positions = [];
+  const uvs = [];
+  const indices = [];
+
+  let arcLen = 0;
+  let prevX = null;
+  let prevZ = null;
+
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const z = zMin + lenZ * t;
+    const s = sampleMeanderPoint(z, params);
+    if (prevX !== null) {
+      arcLen += Math.hypot(s.x - prevX, s.z - prevZ);
+    }
+    prevX = s.x;
+    prevZ = s.z;
+
+    const lOff = leftOffsetFn(s);
+    const rOff = rightOffsetFn(s);
+    const vCoord = arcLen / uvScaleV;
+
+    positions.push(
+      s.x + s.nx * lOff, yLeft, s.z + s.nz * lOff,
+      s.x + s.nx * rOff, yRight, s.z + s.nz * rOff
+    );
+    uvs.push(0, vCoord, 1, vCoord);
+
+    if (i < steps) {
+      const a = i * 2;
+      indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+    }
+  }
+
+  const geo = track(new THREE.BufferGeometry());
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  if (doubleSided && material) {
+    material.side = THREE.DoubleSide;
+  }
+  const mesh = new THREE.Mesh(geo, material);
+  mesh.receiveShadow = receiveShadow;
+  group.add(mesh);
+}
+
+/**
+ * Add continuous cast-in-place concrete encasement ("beton zarf") around the buried
+ * pipeline strictly underneath the stream or canal floor.
+ */
+function addConcreteEncasement(group, lengthX, pipePos, pipeRadius, groundY, pipePitchRad, track, showCoverCushion = true) {
+  const encH = pipeRadius * 2.75;
+  const encZ = pipeRadius * 2.95;
+  const encW = Math.max(lengthX, 3.6);
+  const concreteMat = track(new THREE.MeshStandardMaterial({ color: 0xb8c2cc, roughness: 0.85 }));
+  const jointMat = track(new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.78 }));
+
+  const blockGeo = track(new THREE.BoxGeometry(encW, encH, encZ));
+  const block = new THREE.Mesh(blockGeo, concreteMat);
+  block.position.copy(pipePos);
+  block.rotation.z = pipePitchRad;
+  block.receiveShadow = true;
+  group.add(block);
+
+  // Subtle joint collars along the concrete jacket
+  const collarCount = Math.max(2, Math.floor(encW / 2.6));
+  const collarGeo = track(new THREE.BoxGeometry(0.18, encH * 1.04, encZ * 1.04));
+  for (let i = 0; i <= collarCount; i++) {
+    const dx = -encW * 0.45 + (encW * 0.9 * i) / collarCount;
+    const collar = new THREE.Mesh(collarGeo, jointMat);
+    collar.position.set(
+      pipePos.x + dx,
+      pipePos.y + Math.sin(pipePitchRad) * dx,
+      pipePos.z
+    );
+    collar.rotation.z = pipePitchRad;
+    group.add(collar);
+  }
+
+  // Protective compacted gravel/riprap cushion separating concrete jacket top from streambed underside
+  if (showCoverCushion) {
+    const encTopY = pipePos.y + encH * 0.5;
+    const bedBottomY = groundY - 0.05;
+    const cushionH = bedBottomY - encTopY;
+    if (cushionH > 0.12) {
+      const cushionMat = track(new THREE.MeshStandardMaterial({ color: 0x8d8272, roughness: 0.96 }));
+      const cushionGeo = track(new THREE.BoxGeometry(encW * 0.92, cushionH, encZ * 1.15));
+      const cushion = new THREE.Mesh(cushionGeo, cushionMat);
+      cushion.position.set(pipePos.x, encTopY + cushionH * 0.5, 0);
+      cushion.receiveShadow = true;
+      group.add(cushion);
+    }
+  }
+}
+
+/**
+ * Add spaced precast concrete saddle ballast weights ("LCW" - Local Concrete Weight)
+ * seated on the buried pipe beneath dry or shallow stream crossings.
+ */
+function addConcreteSaddleWeights(group, lengthX, pipePos, pipeRadius, pipePitchRad, track) {
+  const spanX = Math.max(lengthX, 3.2);
+  const count = Math.min(7, Math.max(3, Math.round(spanX / 2.2)));
+  const saddleMat = track(new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.84 }));
+  const sGeo = track(new THREE.BoxGeometry(0.65, pipeRadius * 2.15, pipeRadius * 2.95));
+
+  for (let i = 0; i < count; i++) {
+    const t = count === 1 ? 0 : (i / (count - 1)) * 2 - 1;
+    const dx = t * (spanX * 0.42);
+    const saddle = new THREE.Mesh(sGeo, saddleMat);
+    saddle.position.set(
+      pipePos.x + dx,
+      pipePos.y + 0.08 + Math.sin(pipePitchRad) * dx,
+      pipePos.z
+    );
+    saddle.rotation.z = pipePitchRad;
+    saddle.receiveShadow = true;
+    group.add(saddle);
+  }
+}
+
+/**
+ * Add reinforced concrete protection slab ("CS" - Concrete Slab) buried above
+ * the pipe crown underneath road and highway crossings.
+ */
+function addRoadConcreteSlab(group, lengthX, pipePos, pipeRadius, groundY, pipePitchRad, track) {
+  const slabW = Math.max(lengthX, 3.6);
+  const slabThickness = Math.max(0.24, pipeRadius * 0.45);
+  const slabDepthZ = Math.max(pipeRadius * 3.8, 2.4);
+  const crownClearanceY = pipePos.y + pipeRadius * 1.45 + slabThickness * 0.5;
+  const maxSafeY = groundY - 0.14 - slabThickness * 0.5;
+  const slabY = Math.min(maxSafeY, crownClearanceY);
+
+  const slabMat = track(new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.78 }));
+  const rimMat = track(new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.72 }));
+
+  const slabGeo = track(new THREE.BoxGeometry(slabW, slabThickness, slabDepthZ));
+  const slab = new THREE.Mesh(slabGeo, slabMat);
+  slab.position.set(pipePos.x, slabY, 0);
+  slab.rotation.z = pipePitchRad * 0.4;
+  slab.receiveShadow = true;
+  group.add(slab);
+
+  const stripGeo = track(new THREE.BoxGeometry(slabW * 0.96, slabThickness * 1.08, 0.16));
+  const strip = new THREE.Mesh(stripGeo, rimMat);
+  strip.position.set(pipePos.x, slabY, 0);
+  strip.rotation.z = pipePitchRad * 0.4;
+  group.add(strip);
+}
+
+/**
+ * Populate natural boulder clusters along meandering stream/river banks,
+ * placing larger stones on outer meander bends.
+ */
+function addMeanderBoulders(group, zMin, zMax, params, groundY, rockGeo, rockMat, outerDensity = 1.0) {
+  const transforms = [];
+  const dummy = new THREE.Object3D();
+  const stepZ = Math.max(2.1, 2.8 / outerDensity);
+
+  for (let rz = zMin + 1.0; rz <= zMax - 1.0; rz += stepZ) {
+    const s = sampleMeanderPoint(rz, params);
+    const outerSide = s.d2xDz2 >= 0 ? 1 : -1;
+    for (const side of [-1, 1]) {
+      const isOuter = side === outerSide;
+      const countHere = isOuter ? 2 : 1;
+      for (let k = 0; k < countHere; k++) {
+        const dz = (k - 0.5) * 0.65;
+        const sk = sampleMeanderPoint(rz + dz, params);
+        const lat = side * (sk.halfW + 0.38 + (k * 0.22));
+        const px = sk.x + sk.nx * lat;
+        const pz = sk.z + sk.nz * lat;
+        const scaleMult = (isOuter ? 1.15 : 0.82) * (0.85 + (((Math.abs(rz * 19 + k * 7) % 5) / 5) * 0.45));
+        dummy.position.set(px, groundY + 0.22, pz);
+        dummy.scale.set(1.15 * scaleMult, 0.68 * scaleMult, 0.95 * scaleMult);
+        dummy.rotation.set(rz * 0.25 + k, rz * 0.6 + side, k * 0.4);
+        dummy.updateMatrix();
+        transforms.push(dummy.matrix.clone());
+      }
+    }
+  }
+
+  if (transforms.length > 0) {
+    const inst = new THREE.InstancedMesh(rockGeo, rockMat, transforms.length);
+    transforms.forEach((m, i) => inst.setMatrixAt(i, m));
+    inst.instanceMatrix.needsUpdate = true;
+    group.add(inst);
+  }
+}
+
+/**
+ * Add meandering gravel bed, sloped riprap banks, turquoise water ribbon, and boulders.
+ */
+function buildNaturalMeanderChannel(
+  group,
+  params,
+  spans,
+  groundY,
+  { waterColor, waterOpacity, bedColor, rockGeo, rockMat, postMat, track }
+) {
+  const waterTex = createWaterTexture(track);
+  const pebbleMat = track(new THREE.MeshStandardMaterial({ color: bedColor, roughness: 0.94 }));
+  const riprapMat = track(new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.88 }));
+  const waterMat = track(
+    new THREE.MeshStandardMaterial({
+      map: waterTex,
+      color: waterColor,
+      emissive: 0x0369a1,
+      emissiveIntensity: 0.16,
+      roughness: 0.12,
+      metalness: 0.22,
+      transparent: true,
+      opacity: waterOpacity,
+      side: THREE.DoubleSide,
+    })
+  );
+
+  spans.forEach((span) => {
+    // 1. Gravel/pebble riverbed ribbon
+    buildMeanderRibbon(
+      group,
+      span.zMin,
+      span.zMax,
+      params,
+      {
+        leftOffsetFn: (s) => -(s.halfW + 0.95),
+        rightOffsetFn: (s) => s.halfW + 0.95,
+        yLeft: groundY + 0.03,
+        yRight: groundY + 0.03,
+      },
+      pebbleMat,
+      track,
+      true
+    );
+
+    // 2. Left & right sloped riprap earth-stone banks
+    buildMeanderRibbon(
+      group,
+      span.zMin,
+      span.zMax,
+      params,
+      {
+        leftOffsetFn: (s) => -(s.halfW + 1.25),
+        rightOffsetFn: (s) => -s.halfW,
+        yLeft: groundY + 0.28,
+        yRight: groundY + 0.04,
+      },
+      riprapMat,
+      track,
+      true
+    );
+    buildMeanderRibbon(
+      group,
+      span.zMin,
+      span.zMax,
+      params,
+      {
+        leftOffsetFn: (s) => s.halfW,
+        rightOffsetFn: (s) => s.halfW + 1.25,
+        yLeft: groundY + 0.04,
+        yRight: groundY + 0.28,
+      },
+      riprapMat,
+      track,
+      true
+    );
+
+    // 3. Curved flowing water ribbon (arc-length mapped UV)
+    buildMeanderRibbon(
+      group,
+      span.zMin,
+      span.zMax,
+      params,
+      {
+        leftOffsetFn: (s) => -s.halfW,
+        rightOffsetFn: (s) => s.halfW,
+        yLeft: groundY + 0.17,
+        yRight: groundY + 0.17,
+        uvScaleV: 4.5,
+      },
+      waterMat,
+      track,
+      false
+    );
+
+    // 4. Outer-bend river boulders
+    addMeanderBoulders(group, span.zMin, span.zMax, params, groundY, rockGeo, rockMat, 1.0);
+
+    // 5. Yellow crossing marker posts anchored along the curved banks
+    if (postMat) {
+      for (const zPost of [-4.4, 4.4]) {
+        if (zPost >= span.zMin && zPost <= span.zMax) {
+          const s = sampleMeanderPoint(zPost, params);
+          for (const side of [-1, 1]) {
+            const lat = side * (s.halfW + 0.85);
+            const pGeo = track(new THREE.CylinderGeometry(0.08, 0.08, 1.5, 8));
+            const post = new THREE.Mesh(pGeo, postMat);
+            post.position.set(s.x + s.nx * lat, groundY + 0.75, s.z + s.nz * lat);
+            group.add(post);
+          }
+        }
+      }
+    }
+  });
+}
+
 function addSurfaceBox(group, widthX, heightY, yCenter, xCenter, zSpan, material, track, receiveShadow = false) {
   const lenZ = zSpan.zMax - zSpan.zMin;
   if (lenZ <= 0.05) return;
@@ -179,109 +520,255 @@ export function buildFeature3D(
   const surfaceSpans = getSurfaceSpans(trenchMode, pipeRadius, isTrueScale, isCurved);
 
   const ftype = feat.feature_type || 'special_crossing';
+  const waterVisualKind = classifyWaterCrossingVisual(feat);
+  const protCode = resolveCrossingProtection(feat, waterVisualKind);
+  const outerExtent = isTrueScale ? 18.0 : isCurved ? 13.5 : 24.0;
   let labelAccent = '#f97316';
   let labelHeight = isTrueScale ? 4.2 : 5.2;
 
-  if (ftype === 'wet_stream') {
-    labelAccent = '#0ea5e9';
-    const streamW = Math.max(crossingW, isTrueScale ? 6.0 : 4.8);
-    const waterTex = createWaterTexture(track);
-    const pebbleMat = track(new THREE.MeshStandardMaterial({ color: 0x78716c, roughness: 0.94 }));
-    const riprapMat = track(new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.88 }));
-    const waterMat = track(
-      new THREE.MeshStandardMaterial({
-        map: waterTex,
-        color: 0x38bdf8,
-        emissive: 0x0369a1,
-        emissiveIntensity: 0.16,
-        roughness: 0.12,
-        metalness: 0.22,
-        transparent: true,
-        opacity: 0.86,
-      })
-    );
-    const rockGeo = track(new THREE.DodecahedronGeometry(0.32, 0));
-    const rockMat = track(new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.9, flatShading: true }));
+  if (waterVisualKind === 'canal' || waterVisualKind === 'dry_canal') {
+    const isWetCanal = waterVisualKind === 'canal';
+    labelAccent = isWetCanal ? '#0284c7' : '#d97706';
+    const canalW = Math.max(crossingW, isTrueScale ? 4.8 : 3.8);
+    const overSpans = getContinuousWaterSpans(trenchMode, isTrueScale, isCurved);
+    const slabMat = track(new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.78 }));
+    const wallMat = track(new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.72 }));
     const postMat = track(new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.45 }));
+    const waterTex = isWetCanal ? createWaterTexture(track) : null;
+    const waterMat = isWetCanal
+      ? track(
+          new THREE.MeshStandardMaterial({
+            map: waterTex,
+            color: 0x38bdf8,
+            emissive: 0x0369a1,
+            emissiveIntensity: 0.16,
+            roughness: 0.14,
+            metalness: 0.2,
+            transparent: true,
+            opacity: 0.82,
+          })
+        )
+      : null;
 
-    const boulderTransforms = [];
-    const dummy = new THREE.Object3D();
-
-    surfaceSpans.forEach((span) => {
-      addSurfaceBox(group, streamW + 1.8, 0.22, gPos.y + 0.02, gPos.x, span, pebbleMat, track, true);
+    overSpans.forEach((span) => {
+      // Straight concrete-lined canal floor slab & raised concrete walls
+      addSurfaceBox(group, canalW + 0.64, 0.22, gPos.y - 0.02, gPos.x, span, slabMat, track, true);
       for (const xSign of [-1, 1]) {
-        const bankMeshGeo = track(new THREE.BoxGeometry(1.15, 0.42, span.zMax - span.zMin));
-        const bankMesh = new THREE.Mesh(bankMeshGeo, riprapMat);
-        bankMesh.position.set(gPos.x + xSign * (streamW * 0.5 + 0.4), gPos.y + 0.18, 0.5 * (span.zMin + span.zMax));
-        bankMesh.rotation.z = xSign * 0.28;
-        bankMesh.receiveShadow = true;
-        group.add(bankMesh);
+        addSurfaceBox(
+          group,
+          0.32,
+          0.56,
+          gPos.y + 0.26,
+          gPos.x + xSign * (canalW * 0.5 + 0.16),
+          span,
+          wallMat,
+          track,
+          true
+        );
       }
-      addSurfaceBox(group, streamW, 0.22, gPos.y + 0.20, gPos.x, span, waterMat, track);
-
-      for (let rz = Math.ceil(span.zMin + 1.2); rz <= span.zMax - 1.2; rz += 3.2) {
-        for (const xSign of [-1, 1]) {
-          const jitter = ((Math.abs(rz * 17) % 5) - 2) * 0.12;
-          dummy.position.set(
-            gPos.x + xSign * (streamW * 0.52 + 0.35 + jitter),
-            gPos.y + 0.32,
-            rz
-          );
-          dummy.scale.set(1.1, 0.72, 0.95);
-          dummy.rotation.set(rz * 0.3, rz * 0.7, 0);
-          dummy.updateMatrix();
-          boulderTransforms.push(dummy.matrix.clone());
-        }
+      if (isWetCanal && waterMat) {
+        addSurfaceBox(group, canalW, 0.2, gPos.y + 0.16, gPos.x, span, waterMat, track);
       }
       for (const zPost of [-4.2, 4.2]) {
         if (zPost >= span.zMin && zPost <= span.zMax) {
           for (const xSign of [-1, 1]) {
-            const pGeo = track(new THREE.CylinderGeometry(0.08, 0.08, 1.5, 8));
+            const pGeo = track(new THREE.CylinderGeometry(0.08, 0.08, 1.45, 8));
             const post = new THREE.Mesh(pGeo, postMat);
-            post.position.set(gPos.x + xSign * (streamW * 0.56 + 0.5), gPos.y + 0.75, zPost);
+            post.position.set(gPos.x + xSign * (canalW * 0.5 + 0.62), gPos.y + 0.72, zPost);
             group.add(post);
           }
         }
       }
     });
 
-    if (boulderTransforms.length > 0) {
-      const boulderInst = new THREE.InstancedMesh(rockGeo, rockMat, boulderTransforms.length);
-      boulderTransforms.forEach((m, i) => boulderInst.setMatrixAt(i, m));
-      boulderInst.instanceMatrix.needsUpdate = true;
-      group.add(boulderInst);
-    }
+    // Concrete encasement ("beton zarf") strictly underneath the canal floor slab
+    addConcreteEncasement(group, canalW + 2.8, pPos, pipeRadius, gPos.y, pipePitchRad, track, true);
+  } else if (waterVisualKind === 'meander_stream') {
+    labelAccent = '#0ea5e9';
+    const streamW = Math.max(crossingW, isTrueScale ? 5.6 : 4.4);
+    const params = createMeanderParams(feat.kp_start_m, streamW, outerExtent);
+    const overSpans = getContinuousWaterSpans(trenchMode, isTrueScale, isCurved);
+    const rockGeo = track(new THREE.DodecahedronGeometry(0.32, 0));
+    const rockMat = track(new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.9, flatShading: true }));
+    const postMat = track(new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.45 }));
 
-    // Concrete saddle ballast weights aligned to 3D pipe pitch inside the trench
-    const saddleMat = track(new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.85 }));
-    for (const dx of [-streamW * 0.3, 0, streamW * 0.3]) {
-      const sGeo = track(new THREE.BoxGeometry(0.6, pipeRadius * 2.1, pipeRadius * 2.9));
-      const saddle = new THREE.Mesh(sGeo, saddleMat);
-      saddle.position.set(pPos.x + dx, pPos.y + 0.08 + Math.sin(pipePitchRad) * dx, 0);
-      saddle.rotation.z = pipePitchRad;
-      group.add(saddle);
+    buildNaturalMeanderChannel(group, params, overSpans, gPos.y, {
+      waterColor: 0x38bdf8,
+      waterOpacity: 0.80,
+      bedColor: 0x78716c,
+      rockGeo,
+      rockMat,
+      postMat,
+      track,
+    });
+
+    // Deepened concrete protection below streambed (CCW -> continuous encasement, LCW -> saddle ballast)
+    if (protCode === 'LCW') {
+      addConcreteSaddleWeights(group, streamW + 2.4, pPos, pipeRadius, pipePitchRad, track);
+    } else {
+      addConcreteEncasement(group, streamW + 3.2, pPos, pipeRadius, gPos.y, pipePitchRad, track, true);
     }
-  } else if (ftype === 'dry_stream') {
+  } else if (waterVisualKind === 'meander_dry_stream') {
     labelAccent = '#d97706';
     const chanW = Math.max(crossingW, 2.8);
+    const params = createMeanderParams(feat.kp_start_m, chanW, outerExtent);
+    const overSpans = getContinuousWaterSpans(trenchMode, isTrueScale, isCurved);
     const bedMat = track(new THREE.MeshStandardMaterial({ color: 0xa8a29e, roughness: 0.95 }));
+    const bankMat = track(new THREE.MeshStandardMaterial({ color: 0x8d8272, roughness: 0.92 }));
     const wallMat = track(new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.75 }));
+    const rockGeo = track(new THREE.DodecahedronGeometry(0.28, 0));
+    const rockMat = track(new THREE.MeshStandardMaterial({ color: 0x9ca3af, roughness: 0.92, flatShading: true }));
 
-    surfaceSpans.forEach((span) => {
-      addSurfaceBox(group, chanW, 0.22, gPos.y + 0.03, gPos.x, span, bedMat, track);
-      if (span.zMax >= 3.4 && span.zMin <= 3.4) {
-        const wGeo = track(new THREE.BoxGeometry(chanW + 0.6, 0.9, 0.35));
-        const wall = new THREE.Mesh(wGeo, wallMat);
-        wall.position.set(gPos.x, gPos.y + 0.45, 3.4);
-        group.add(wall);
-      }
-      if (span.zMin <= -3.4 && span.zMax >= -3.4) {
-        const wGeo = track(new THREE.BoxGeometry(chanW + 0.6, 0.9, 0.35));
-        const wall = new THREE.Mesh(wGeo, wallMat);
-        wall.position.set(gPos.x, gPos.y + 0.45, -3.4);
-        group.add(wall);
+    overSpans.forEach((span) => {
+      buildMeanderRibbon(
+        group,
+        span.zMin,
+        span.zMax,
+        params,
+        {
+          leftOffsetFn: (s) => -(s.halfW + 0.35),
+          rightOffsetFn: (s) => s.halfW + 0.35,
+          yLeft: gPos.y + 0.04,
+          yRight: gPos.y + 0.04,
+        },
+        bedMat,
+        track,
+        true
+      );
+      buildMeanderRibbon(
+        group,
+        span.zMin,
+        span.zMax,
+        params,
+        {
+          leftOffsetFn: (s) => -(s.halfW + 0.95),
+          rightOffsetFn: (s) => -(s.halfW + 0.2),
+          yLeft: gPos.y + 0.24,
+          yRight: gPos.y + 0.05,
+        },
+        bankMat,
+        track,
+        true
+      );
+      buildMeanderRibbon(
+        group,
+        span.zMin,
+        span.zMax,
+        params,
+        {
+          leftOffsetFn: (s) => s.halfW + 0.2,
+          rightOffsetFn: (s) => s.halfW + 0.95,
+          yLeft: gPos.y + 0.05,
+          yRight: gPos.y + 0.24,
+        },
+        bankMat,
+        track,
+        true
+      );
+      addMeanderBoulders(group, span.zMin, span.zMax, params, gPos.y, rockGeo, rockMat, 0.75);
+
+      for (const zWall of [-3.4, 3.4]) {
+        if (zWall >= span.zMin && zWall <= span.zMax) {
+          const s = sampleMeanderPoint(zWall, params);
+          const wGeo = track(new THREE.BoxGeometry(s.halfW * 2 + 0.8, 0.85, 0.35));
+          const wall = new THREE.Mesh(wGeo, wallMat);
+          wall.position.set(s.x, gPos.y + 0.42, s.z);
+          // Align stone/concrete headwall perpendicular to curved dry-wash tangent
+          wall.rotation.y = Math.atan2(-s.dxDz, 1);
+          wall.receiveShadow = true;
+          group.add(wall);
+        }
       }
     });
+
+    if (protCode === 'CCW') {
+      addConcreteEncasement(group, chanW + 2.4, pPos, pipeRadius, gPos.y, pipePitchRad, track, true);
+    } else {
+      addConcreteSaddleWeights(group, chanW + 2.2, pPos, pipeRadius, pipePitchRad, track);
+    }
+  } else if (waterVisualKind === 'river_hdd') {
+    const hasSurfaceRiver =
+      ftype === 'wet_stream' ||
+      /\b(?:nehir|ırmak|irmak|river|akarsu|çay|cay|dere)\b/i.test(feat.name || '');
+    labelAccent = hasSurfaceRiver ? '#0284c7' : '#f59e0b';
+    const riverW = Math.max(crossingW, isTrueScale ? 11.0 : 8.2);
+    const overSpans = getContinuousWaterSpans(trenchMode, isTrueScale, isCurved);
+
+    if (hasSurfaceRiver) {
+      const params = createMeanderParams(feat.kp_start_m, riverW, outerExtent);
+      const rockGeo = track(new THREE.DodecahedronGeometry(0.36, 0));
+      const rockMat = track(new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.9, flatShading: true }));
+      const postMat = track(new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.45 }));
+      buildNaturalMeanderChannel(group, params, overSpans, gPos.y, {
+        waterColor: 0x0284c7,
+        waterOpacity: 0.84,
+        bedColor: 0x78716c,
+        rockGeo,
+        rockMat,
+        postMat,
+        track,
+      });
+    }
+
+    // Deep curved HDD bore tunnel & carrier pipe diving well beneath riverbed
+    const hddSpanX = hasSurfaceRiver
+      ? Math.max(riverW + 6.0, isTrueScale ? 18.0 : 12.0)
+      : Math.max(crossingW + 3.0, 7.5);
+    const dipDepth = isTrueScale ? Math.max(pipeRadius * 4.8, 2.6) : Math.max(pipeRadius * 3.4, 2.1);
+    const halfX = hddSpanX * 0.5;
+    const hddCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-halfX, pPos.y - Math.sin(pipePitchRad) * halfX, 0),
+      new THREE.Vector3(-halfX * 0.48, pPos.y - dipDepth * 0.72, 0),
+      new THREE.Vector3(0, pPos.y - dipDepth, 0),
+      new THREE.Vector3(halfX * 0.48, pPos.y - dipDepth * 0.72, 0),
+      new THREE.Vector3(halfX, pPos.y + Math.sin(pipePitchRad) * halfX, 0),
+    ]);
+
+    const tunnelGeo = track(new THREE.TubeGeometry(hddCurve, 32, pipeRadius * 1.92, 14, false));
+    const tunnelMat = track(
+      new THREE.MeshStandardMaterial({
+        color: 0xf59e0b,
+        metalness: 0.35,
+        roughness: 0.45,
+        transparent: true,
+        opacity: 0.44,
+        side: THREE.DoubleSide,
+      })
+    );
+    group.add(new THREE.Mesh(tunnelGeo, tunnelMat));
+
+    const borePipeGeo = track(new THREE.TubeGeometry(hddCurve, 32, pipeRadius * 1.02, 12, false));
+    const borePipeMat = track(new THREE.MeshStandardMaterial({ color: 0x0284c7, metalness: 0.55, roughness: 0.35 }));
+    group.add(new THREE.Mesh(borePipeGeo, borePipeMat));
+
+    // Bore collar rings along HDD path
+    const collarGeo = track(new THREE.TorusGeometry(pipeRadius * 1.96, Math.max(pipeRadius * 0.14, 0.08), 8, 20));
+    const collarMat = track(new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.6 }));
+    for (const tCollar of [0.06, 0.5, 0.94]) {
+      const pt = hddCurve.getPoint(tCollar);
+      const tanC = hddCurve.getTangent(tCollar);
+      const ring = new THREE.Mesh(collarGeo, collarMat);
+      ring.position.copy(pt);
+      ring.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), tanC);
+      group.add(ring);
+    }
+
+    // Entry & Exit HDD drilling pads safely outside both riverbanks
+    const padMat = track(new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.5 }));
+    const padOffsetX = halfX + 1.25;
+    const padZ = trenchMode === 'cutaway' ? 1.25 : 0;
+    for (const xSign of [-1, 1]) {
+      const padGeo = track(new THREE.BoxGeometry(1.7, 0.32, 1.9));
+      const pad = new THREE.Mesh(padGeo, padMat);
+      pad.position.set(gPos.x + xSign * padOffsetX, gPos.y + 0.18, padZ);
+      pad.receiveShadow = true;
+      group.add(pad);
+
+      const capGeo = track(new THREE.CylinderGeometry(0.42, 0.58, 0.36, 12));
+      const cap = new THREE.Mesh(capGeo, padMat);
+      cap.position.set(gPos.x + xSign * padOffsetX, gPos.y + 0.45, padZ);
+      group.add(cap);
+    }
   } else if (ftype === 'highway' || ftype === 'road') {
     const isHighway = ftype === 'highway';
     labelAccent = isHighway ? '#ef4444' : '#b45309';
@@ -328,7 +815,9 @@ export function buildFeature3D(
       }
     });
 
-    if (isHighway) {
+    if (protCode === 'CS') {
+      addRoadConcreteSlab(group, Math.max(roadW + 1.8, crossingW), pPos, pipeRadius, gPos.y, pipePitchRad, track);
+    } else if (isHighway) {
       addCasingSleeve(group, roadW + 1.2, pPos, pipeRadius, 0xf97316, pipePitchRad, track);
     }
   } else if (ftype === 'railway') {
@@ -365,20 +854,6 @@ export function buildFeature3D(
     }
 
     addCasingSleeve(group, bedW + 1.0, pPos, pipeRadius, 0xef4444, pipePitchRad, track);
-  } else if (ftype === 'hdd') {
-    labelAccent = '#f59e0b';
-    const hddW = Math.max(crossingW, 4.5);
-    addCasingSleeve(group, hddW, pPos, pipeRadius, 0xf59e0b, pipePitchRad, track);
-
-    if (trenchMode !== 'open_trench') {
-      const padMat = track(new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.5 }));
-      for (const xSign of [-1, 1]) {
-        const padGeo = track(new THREE.CylinderGeometry(0.55, 0.7, 0.4, 12));
-        const pad = new THREE.Mesh(padGeo, padMat);
-        pad.position.set(gPos.x + xSign * (hddW * 0.5), gPos.y + 0.25, trenchMode === 'cutaway' ? 1.2 : 0);
-        group.add(pad);
-      }
-    }
   } else if (ftype === 'pig_station' || ftype === 'valve_station') {
     const isPig = ftype === 'pig_station';
     labelAccent = '#8b5cf6';
@@ -453,9 +928,20 @@ export function buildFeature3D(
 
   let labelSprite = null;
   if (showLabels) {
-    const typeLabel = FEATURE_LABELS[ftype] || 'Özel Geçiş';
+    const typeLabel =
+      waterVisualKind === 'canal'
+        ? 'DSİ / Sulama Kanalı'
+        : waterVisualKind === 'dry_canal'
+          ? 'Drenaj Kanalı'
+          : waterVisualKind === 'river_hdd' && ftype === 'wet_stream'
+            ? 'Büyük Nehir (HDD)'
+            : waterVisualKind === 'meander_stream'
+              ? 'Akarsu / Dere'
+              : FEATURE_LABELS[ftype] || 'Özel Geçiş';
     const title = feat.name || typeLabel;
-    const sub = `${typeLabel} • KP ${formatKp(feat.kp_start_m)}`;
+    const lenTxt = feat.crossing_length_m ? ` (${Math.round(feat.crossing_length_m)}m)` : '';
+    const protTag = protCode ? ` • ${protCode}${lenTxt}` : '';
+    const sub = `${typeLabel}${protTag} • KP ${formatKp(feat.kp_start_m)}`;
     labelSprite = createLabelSprite(title, sub, labelAccent, track);
     const priority =
       ftype === 'pig_station' || ftype === 'valve_station'

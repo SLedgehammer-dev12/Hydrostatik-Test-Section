@@ -31,6 +31,7 @@ from .common import (
     deduplicate_features,
     extract_od_mm_from_text,
     extract_profile_from_tokens,
+    extract_protection_code,
     infer_smys_from_grade,
     is_interdistance_or_depth_band,
     normalize_turkish_mojibake,
@@ -893,12 +894,15 @@ def _extract_metadata_from_text(
         if kp is None:
             # Skip un-KPed legend/title-block lines instead of placing phantom crossings
             continue
+        prot_code = extract_protection_code(line)
         features.append(
             SpecialFeature(
                 kp_start_m=kp,
                 kp_end_m=kp,
                 feature_type=ftype,
                 name=line.strip()[:60],
+                typical_ref=prot_code,
+                protection_type=prot_code,
                 force_split=force_split,
                 forbid_header=forbid_header,
                 confidence=0.72,
