@@ -2,6 +2,13 @@
 
 Bu projedeki önemli değişiklikler [Semantic Versioning](https://semver.org/lang/tr/) kurallarına göre aşağıda belgelenir.
 
+## [1.2.3] - 2026-12-03
+
+### Düzeltildi ve İyileştirildi
+- **Taranmış ve Hibrit-SHX PDF Profil Bandı OCR İyileştirmesi:** 2B karolu (`≤1600×1500 px`), yön-duyarlı (`0°` / `+90°` CCW) yüksek çözünürlüklü (`160–220 DPI`) profil bandı OCR akışı; RANSAC doğrusal `X → KP` uzlaşı filtresi, düz-metre KP satırı geri dönüşü, ondalık OCR yazım onarımı (`31:38` → `31.38`), `t=11.1 mm` et kalınlığı tanıma, yüzdelik tabanlı `ARA MESAFE` elemesi ve eksik KP sütun enterpolasyonu (`BTE-LVYS` ve `BTE-MRS` paftalarında yüksek doğruluk).
+- **BOTAŞ CAD (`SOME` Kurp Tablosu, Et Kalınlığı ve Genel Not Filtresi):** Karışık katmanlı / `0` katmanlı `SOME` kurp tabloları, etiket-çapalı `ET KALINLIĞI` (`PG_ALTYAZI`) geri dönüşü, uzun genel not MTEXT paragraflarının yanlış kesim noktası üretmesinin engellenmesi, sıfır-handle DXF temizliği ve profil-dışı CAD pafta koruması.
+- **Jeodezi ve Vektörel PDF Sertleştirme:** BOTAŞ `-SUR-` disiplin kodunun `Diyarbakır/Sur` olarak yanlış eşleşmesinin giderilmesi, `YATAY` / `EĞİK MESAFE` ayrımı, tablo bazlı `ET KALINLIĞI` çıkarma, CP1254 Türkçe karakter normalizasyonu ve `API-5L X 46` sınıf eşlemesi.
+
 ## [1.2.2] - 2026-12-01
 
 ### Düzeltildi ve İyileştirildi
