@@ -2,6 +2,13 @@
 
 Bu projedeki önemli değişiklikler [Semantic Versioning](https://semver.org/lang/tr/) kurallarına göre aşağıda belgelenir.
 
+## [1.5.0] - 2026-12-03
+
+### Eklendi ve İyileştirildi
+- **Gerçekçi 3D Su Geçişleri (DSİ Kanalı, Menderesli Dere, HDD Nehir):** Yol/karayolu/demiryolu geçişleri boru aksını düz keserken, sulu ve kuru akarsular deterministik S-kıvrımlı doğal kanal geometrisiyle (yay uzunluğu UV akış dokusu, çakıl yatak, taş tahkimatlı kıyılar ve dış bükey kıvrım kayaları) modellendi; boru hattının asla su içinden geçmemesi için **DSİ / Sulama Kanallarında** düz beton kanal tabanı altında sürekli beton zarf, **Küçük Akarsu/Derelerde** yatak tabanı altında `CCW` beton zarf veya `LCW` beton semer ağırlıkları, **Büyük Nehir / HDD Geçişlerinde** ise yüzeye dokunmadan derin yeraltı HDD tüneli ve giriş/çıkış pedleri uygulandı.
+- **CAD / PDF Koruma Kodları ve Gerçek Geçiş Uzunlukları:** DWG `PR_OZEL_GECIS` katmanından ve PDF geçiş satırlarından `CCW`, `LCW`, `CS`, `HDD`, `CASING` koruma kodları ile gerçek geçiş uzunlukları (m) okunup 3D görünümde birebir (`CCW` sürekli zarf, `LCW` ağırlık semeri, `CS` yol altı beton plak) modellendi.
+- **Altyapı Geçiş Sınıfları (`ENH`, `Telekom/Fiber`, `Yabancı Boru`) ve Okuyucu İyileştirmeleri:** `power_line` (çelik direk + 3 fazlı katener havai hat), `telecom` (turuncu HDPE fiber borusu + ikaz şeridi/direği) ve `foreign_pipe` (flanşlı yabancı boru + sarı katodik izolasyon yastığı + menhol) sınıfları eklendi; 4 haneli `BOT-TYP-PL-0020/0030` kodları desteklendi ve jeolojik dolgu/kamulaştırma/tip kesit başlığı yanlış pozitifleri filtrelendi.
+
 ## [1.4.0] - 2026-12-03
 
 ### Eklendi ve İyileştirildi
