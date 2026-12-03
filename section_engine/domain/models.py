@@ -13,6 +13,9 @@ FeatureType = Literal[
     "road",
     "railway",
     "hdd",
+    "power_line",
+    "telecom",
+    "foreign_pipe",
     "special_crossing",
 ]
 

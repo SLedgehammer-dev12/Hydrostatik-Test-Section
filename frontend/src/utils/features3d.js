@@ -912,6 +912,135 @@ export function buildFeature3D(
         group.add(b);
       }
     }
+  } else if (ftype === 'power_line') {
+    labelAccent = '#eab308';
+    const towerH = isTrueScale ? 9.5 : 11.2;
+    labelHeight = isTrueScale ? 7.8 : 8.8;
+    const zTower = Math.min(outerExtent * 0.56, 9.5);
+    const towerZPositions = trenchMode === 'cutaway' ? [2.2, zTower] : [-zTower, zTower];
+    const steelMat = track(new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.55, roughness: 0.42 }));
+    const plinthMat = track(new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.85 }));
+    const insMat = track(new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.25 }));
+    const warnMat = track(new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.45 }));
+    const wireMat = track(new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.4, roughness: 0.5 }));
+
+    towerZPositions.forEach((tz) => {
+      const plinth = new THREE.Mesh(track(new THREE.BoxGeometry(1.1, 0.45, 1.1)), plinthMat);
+      plinth.position.set(gPos.x, gPos.y + 0.22, tz);
+      plinth.receiveShadow = true;
+      group.add(plinth);
+
+      const mast = new THREE.Mesh(track(new THREE.CylinderGeometry(0.18, 0.36, towerH, 6)), steelMat);
+      mast.position.set(gPos.x, gPos.y + 0.4 + towerH * 0.5, tz);
+      mast.castShadow = true;
+      group.add(mast);
+
+      const plate = new THREE.Mesh(track(new THREE.BoxGeometry(0.45, 0.65, 0.45)), warnMat);
+      plate.position.set(gPos.x, gPos.y + 2.4, tz);
+      group.add(plate);
+
+      for (const armY of [towerH - 1.8, towerH - 0.5]) {
+        const arm = new THREE.Mesh(track(new THREE.BoxGeometry(2.6, 0.14, 0.18)), steelMat);
+        arm.position.set(gPos.x, gPos.y + 0.4 + armY, tz);
+        group.add(arm);
+        for (const ax of [-1.1, 0, 1.1]) {
+          const ins = new THREE.Mesh(track(new THREE.CylinderGeometry(0.08, 0.11, 0.42, 8)), insMat);
+          ins.position.set(gPos.x + ax, gPos.y + 0.4 + armY - 0.26, tz);
+          group.add(ins);
+        }
+      }
+    });
+
+    const zMinW = towerZPositions[0];
+    const zMaxW = towerZPositions[1];
+    const zMidW = 0.5 * (zMinW + zMaxW);
+    const topWireY = gPos.y + 0.4 + towerH - 0.5 - 0.45;
+    for (const wx of [-1.1, 0, 1.1]) {
+      const curve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(gPos.x + wx, topWireY, zMinW),
+        new THREE.Vector3(gPos.x + wx, topWireY - 1.15, zMidW),
+        new THREE.Vector3(gPos.x + wx, topWireY, zMaxW),
+      ]);
+      const wire = new THREE.Mesh(track(new THREE.TubeGeometry(curve, 20, 0.045, 6, false)), wireMat);
+      group.add(wire);
+    }
+  } else if (ftype === 'telecom') {
+    labelAccent = '#f97316';
+    const overSpans = getContinuousWaterSpans(trenchMode, isTrueScale, isCurved);
+    const ductR = Math.max(pipeRadius * 0.34, 0.16);
+    const ductY = Math.min(gPos.y - 0.32, Math.max(pPos.y + pipeRadius * 1.95, gPos.y - 0.85));
+    const ductMat = track(new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.45 }));
+    const tapeMat = track(new THREE.MeshStandardMaterial({ color: 0xfb923c, roughness: 0.65 }));
+    const postMat = track(new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.5 }));
+
+    overSpans.forEach((span) => {
+      const lenZ = span.zMax - span.zMin;
+      if (lenZ <= 0.2) return;
+      const zMid = 0.5 * (span.zMin + span.zMax);
+      const duct = new THREE.Mesh(track(new THREE.CylinderGeometry(ductR, ductR, lenZ, 12)), ductMat);
+      duct.rotation.x = Math.PI / 2;
+      duct.position.set(gPos.x, ductY, zMid);
+      group.add(duct);
+
+      addSurfaceBox(group, 0.72, 0.08, ductY + ductR + 0.14, gPos.x, span, tapeMat, track);
+
+      for (const zPost of [-4.2, 4.2]) {
+        if (zPost >= span.zMin && zPost <= span.zMax) {
+          const post = new THREE.Mesh(track(new THREE.CylinderGeometry(0.08, 0.08, 1.35, 8)), postMat);
+          post.position.set(gPos.x, gPos.y + 0.68, zPost);
+          group.add(post);
+
+          const cap = new THREE.Mesh(track(new THREE.CylinderGeometry(0.09, 0.09, 0.32, 8)), ductMat);
+          cap.position.set(gPos.x, gPos.y + 1.24, zPost);
+          group.add(cap);
+        }
+      }
+    });
+  } else if (ftype === 'foreign_pipe') {
+    labelAccent = '#0d9488';
+    const overSpans = getContinuousWaterSpans(trenchMode, isTrueScale, isCurved);
+    const fRadius = Math.max(pipeRadius * 0.62, 0.26);
+    const crossY = Math.min(gPos.y - 0.42, Math.max(pPos.y + pipeRadius * 2.15, gPos.y - 0.95));
+    const fPipeMat = track(new THREE.MeshStandardMaterial({ color: 0x0f766e, metalness: 0.45, roughness: 0.38 }));
+    const collarMat = track(new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.6 }));
+    const padMat = track(new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.5 }));
+    const manMat = track(new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.8 }));
+
+    overSpans.forEach((span) => {
+      const lenZ = span.zMax - span.zMin;
+      if (lenZ <= 0.2) return;
+      const zMid = 0.5 * (span.zMin + span.zMax);
+      const fPipe = new THREE.Mesh(track(new THREE.CylinderGeometry(fRadius, fRadius, lenZ, 16)), fPipeMat);
+      fPipe.rotation.x = Math.PI / 2;
+      fPipe.position.set(gPos.x, crossY, zMid);
+      group.add(fPipe);
+
+      for (const dz of [-1.4, 1.4]) {
+        if (dz >= span.zMin && dz <= span.zMax) {
+          const collar = new THREE.Mesh(track(new THREE.CylinderGeometry(fRadius * 1.18, fRadius * 1.18, 0.22, 16)), collarMat);
+          collar.rotation.x = Math.PI / 2;
+          collar.position.set(gPos.x, crossY, dz);
+          group.add(collar);
+        }
+      }
+      if (4.0 >= span.zMin && 4.0 <= span.zMax) {
+        const chamber = new THREE.Mesh(track(new THREE.BoxGeometry(1.15, 0.35, 1.15)), manMat);
+        chamber.position.set(gPos.x, gPos.y + 0.16, 4.0);
+        chamber.receiveShadow = true;
+        group.add(chamber);
+
+        const lid = new THREE.Mesh(track(new THREE.CylinderGeometry(0.36, 0.36, 0.08, 12)), collarMat);
+        lid.position.set(gPos.x, gPos.y + 0.36, 4.0);
+        group.add(lid);
+      }
+    });
+
+    const gap = (crossY - fRadius) - (pPos.y + pipeRadius);
+    if (gap > 0.08) {
+      const iso = new THREE.Mesh(track(new THREE.BoxGeometry(pipeRadius * 1.8, Math.min(gap, 0.36), fRadius * 2.2)), padMat);
+      iso.position.set(gPos.x, pPos.y + pipeRadius + gap * 0.5, 0);
+      group.add(iso);
+    }
   } else {
     labelAccent = '#ea580c';
     const slabMat = track(new THREE.MeshStandardMaterial({ color: 0xea580c, roughness: 0.6 }));

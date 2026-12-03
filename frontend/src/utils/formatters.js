@@ -45,6 +45,9 @@ export const FEATURE_LABELS = {
   road: 'Yol Geçişi',
   railway: 'Demiryolu',
   hdd: 'HDD / Yatay Sondaj',
+  power_line: 'ENH / Enerji Nakil Hattı',
+  telecom: 'Telekom / Fiber Optik',
+  foreign_pipe: 'Yabancı Boru / Su Hattı',
   special_crossing: 'Özel Geçiş',
 };
 

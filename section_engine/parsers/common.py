@@ -282,7 +282,7 @@ def classify_feature_text(text: str) -> tuple[FeatureType, bool, bool] | None:
         return None
     if re.search(
         r"\b(?:yol\s+dolgusu|kamula[şs]t[ıi]rma\s+s[ıi]n[ıi]r\w*|kanal\s+kaz[ıi]\w*|"
-        r"tip\s+kesit\w*|tipik\s+(?:ge[çc]i[şs]\w*|dere|hat)|ge[çc]i[şs]\s+hakk[ıi])\b",
+        r"tip\s+kesit\w*|tipik\s+(?:ge[çc]i[şs]\w*|dere|hat)|ge[çc]i[şs]\s+hakk[ıi]|enh\s+dire[ğg]i)\b",
         low,
     ):
         return None
@@ -302,6 +302,12 @@ def classify_feature_text(text: str) -> tuple[FeatureType, bool, bool] | None:
         return ("dry_stream", False, True)
     if re.search(r"\b(?:toprak yol|road|yol|yolu|bot typ pl 0*20)\b", low):
         return ("road", False, True)
+    if re.search(r"\b(?:enh|enerji\s+nakil\w*|y[üu]ksek\s+gerilim|elektrik\s+hatt\w*|\d+(?:[.,]\d+)?\s*k[vw])\b", low):
+        return ("power_line", False, True)
+    if re.search(r"\b(?:t[üu]rk\s+telekom|telekom\w*|fiber\s*optik|fiber\s+hat\w*|\d+\.?\s*fo\s*h|kablo\s+ge[çc]i[şs]\w*|haberle[şs]me)\b", low):
+        return ("telecom", False, True)
+    if re.search(r"\b(?:mevcut\s+boru|yabanc[ıi]\s+boru|musk[iı]|i[çc]me\s*suyu|at[ıi]k\s*su|kanalizasyon|su\s+hatt\w*|boru\s+ge[çc]i[şs]\w*)\b", low):
+        return ("foreign_pipe", False, True)
     return None
 
 

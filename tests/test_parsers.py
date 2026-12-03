@@ -1460,6 +1460,21 @@ def test_bot_typ_pl_zero_padded_and_false_positive_filters():
     assert extract_protection_code("Kuru Dere LCW Km:4+100") == "LCW"
 
 
+def test_utility_crossing_classification():
+    from section_engine.parsers.common import classify_feature_text
+
+    assert classify_feature_text("4+253.282 ENH 154 KW") == ("power_line", False, True)
+    assert classify_feature_text("4+728.964 ENH 34.5 KW") == ("power_line", False, True)
+    assert classify_feature_text("TÜRK TELEKOM HATTI") == ("telecom", False, True)
+    assert classify_feature_text("4+916.724 36.FO-H") == ("telecom", False, True)
+    assert classify_feature_text("MEVCUT BORU GEÇİŞİ") == ("foreign_pipe", False, True)
+    assert classify_feature_text("İÇME SUYU HATTI") == ("foreign_pipe", False, True)
+    # Legend entries stay excluded
+    assert classify_feature_text("ENH DİREĞİ") is None
+    assert classify_feature_text("YERALTI YABANCI BORU TİPİK GEÇİŞİ") is None
+
+
+
 
 
 

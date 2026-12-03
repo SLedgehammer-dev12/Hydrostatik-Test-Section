@@ -28,7 +28,18 @@ from .physics import (
 )
 
 STATION_TYPES = {"pig_station", "valve_station"}
-CROSSING_TYPES = {"wet_stream", "dry_stream", "highway", "road", "railway", "hdd", "special_crossing"}
+CROSSING_TYPES = {
+    "wet_stream",
+    "dry_stream",
+    "highway",
+    "road",
+    "railway",
+    "hdd",
+    "power_line",
+    "telecom",
+    "foreign_pipe",
+    "special_crossing",
+}
 
 
 def _dedupe_sorted(
