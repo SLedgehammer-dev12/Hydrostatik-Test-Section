@@ -290,9 +290,9 @@ def classify_feature_text(text: str) -> tuple[FeatureType, bool, bool] | None:
         return ("railway", False, True)
     if re.search(r"\b(?:otoyol\w*|karayol\w*|highway|devlet yolu|asfalt yol)\b", low):
         return ("highway", False, True)
-    if re.search(r"\b(?:sulu dere|nehir|akarsu|ırmak|irmak|çay|cay|stream|river)\b", low):
+    if re.search(r"\b(?:sulu dere|sulama\s*kanal\w*|nehir|akarsu|ırmak|irmak|çay|cay|stream|river)\b", low):
         return ("wet_stream", False, True)
-    if re.search(r"\b(?:kuru dere|dere|kanal|canal|channel|bot typ pl 30)\b", low):
+    if re.search(r"\b(?:kuru dere|dere|kanal\w*|canal|channel|bot typ pl 30)\b", low):
         return ("dry_stream", False, True)
     if re.search(r"\b(?:toprak yol|road|yol|yolu|bot typ pl 20)\b", low):
         return ("road", False, True)

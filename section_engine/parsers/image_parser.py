@@ -390,6 +390,26 @@ def _ocr_single_rgb_frame(rgb_img: Image.Image, tmp_dir: Path) -> tuple[list[Ocr
     return (deduped, engine_used, last_warn if not deduped else None)
 
 
+def ocr_pil_image(
+    pil_img: Image.Image,
+    tmp_dir: Path | None = None,
+) -> tuple[list[OcrToken], str, str | None]:
+    """Run local offline OCR on an already-decoded Pillow RGB image."""
+    w, h = pil_img.size
+    if w <= 0 or h <= 0:
+        return ([], "none", "Boş görsel.")
+
+    def _run(work_dir: Path) -> tuple[list[OcrToken], str, str | None]:
+        if w <= 2800 and h <= 2800:
+            return _run_tokens_single_image(pil_img, work_dir)
+        return _ocr_single_rgb_frame(pil_img, work_dir)
+
+    if tmp_dir is not None:
+        return _run(tmp_dir)
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+        return _run(Path(td))
+
+
 def run_offline_ocr_tokens(image_bytes: bytes) -> tuple[list[OcrToken], str, str | None]:
     """
     Run preprocessed, tiled (for wide A1/A0 engineering sheets) offline OCR
@@ -469,6 +489,9 @@ def extract_lines_points(ocr_text: str, filename: str) -> list[ElevationPoint]:
     return points
 
 
+_DEFAULT_OCR_TOKENS_FN = run_offline_ocr_tokens
+
+
 def parse_image_file(file_path: str | Path, original_name: str | None = None) -> ParsedSheet:
     """Parse scanned plan-profile images (.png, .jpg, .tiff, etc.) via spatial + tiled offline OCR."""
     path = Path(file_path)
@@ -481,8 +504,44 @@ def parse_image_file(file_path: str | Path, original_name: str | None = None) ->
     if run_offline_ocr_on_image_bytes is not _DEFAULT_OCR_TEXT_FN:
         ocr_text = run_offline_ocr_on_image_bytes(raw_bytes)
     else:
-        tokens, _eng, ocr_warn = run_offline_ocr_tokens(raw_bytes)
-        ocr_text = tokens_to_lines(tokens)
+        if run_offline_ocr_tokens is _DEFAULT_OCR_TOKENS_FN:
+            try:
+                from PIL import Image as _PilImg
+
+                with _PilImg.open(io.BytesIO(raw_bytes)) as raw_im:
+                    n_frames = getattr(raw_im, "n_frames", 1)
+                    if n_frames <= 1:
+                        rgb_im = _prepare_rgb_frame(raw_im)
+                        from .scanned_profile_ocr import (
+                            auto_orient_scanned_page,
+                            is_hydrotest_section_profile,
+                            parse_hydrotest_section_profile_image,
+                        )
+
+                        oriented_im, rot_deg, probe_toks, eng_p, warn_p = auto_orient_scanned_page(rgb_im)
+                        if is_hydrotest_section_profile(probe_toks):
+                            return parse_hydrotest_section_profile_image(
+                                oriented_im, filename, page_idx=0, initial_tokens=probe_toks
+                            )
+                        if rot_deg != 0:
+                            ow, oh = oriented_im.size
+                            if ow > 2400 or oh > 2400:
+                                tokens, _eng, ocr_warn = ocr_pil_image(oriented_im)
+                            else:
+                                tokens, ocr_warn = probe_toks, warn_p
+                            ocr_text = tokens_to_lines(tokens)
+                        else:
+                            tokens, _eng, ocr_warn = run_offline_ocr_tokens(raw_bytes)
+                            ocr_text = tokens_to_lines(tokens)
+                    else:
+                        tokens, _eng, ocr_warn = run_offline_ocr_tokens(raw_bytes)
+                        ocr_text = tokens_to_lines(tokens)
+            except Exception:
+                tokens, _eng, ocr_warn = run_offline_ocr_tokens(raw_bytes)
+                ocr_text = tokens_to_lines(tokens)
+        else:
+            tokens, _eng, ocr_warn = run_offline_ocr_tokens(raw_bytes)
+            ocr_text = tokens_to_lines(tokens)
 
     points: list[ElevationPoint] = []
     warnings: list[str] = []

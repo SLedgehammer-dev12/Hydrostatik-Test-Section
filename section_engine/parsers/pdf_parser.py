@@ -45,6 +45,13 @@ from .image_parser import (
     run_offline_ocr_tokens,
     tokens_to_lines,
 )
+from .scanned_profile_ocr import (
+    auto_orient_scanned_page,
+    is_hydrotest_section_profile,
+    parse_hydrotest_section_profile_image,
+)
+
+_DEFAULT_OCR_TOKENS_FN = run_offline_ocr_tokens
 
 
 def _ocr_pdf_profile_band(
@@ -909,9 +916,13 @@ def parse_pdf_file(file_path: str | Path, original_name: str | None = None) -> P
     feature_text_parts: list[str] = []
     all_vector_words: list[tuple] = []
     points: list[ElevationPoint] = []
+    direct_wt_segs: list[WallThicknessSegment] = []
+    direct_features: list[SpecialFeature] = []
+    direct_waters: list[WaterSourcePoint] = []
     warnings: list[str] = []
     has_vector_pts = False
     has_ocr_pts = False
+    has_hydrotest_scanned_pages = False
     max_pages = 500
 
     with fitz.open(str(path)) as doc:
@@ -1043,43 +1054,88 @@ def parse_pdf_file(file_path: str | Path, original_name: str | None = None) -> P
                                 warnings.extend(san_warns)
                                 has_ocr_pts = True
                 else:
-                    # Try high-DPI orientation-aware tiled profile-band OCR first
-                    band_pts, band_txt, band_warns, _eng = _ocr_pdf_profile_band(page, filename)
-                    if len(band_pts) >= 5:
-                        points.extend(band_pts)
-                        has_ocr_pts = True
-                        if band_txt:
-                            all_text_parts.append(band_txt)
-                            feature_text_parts.append(band_txt)
-                        warnings.extend(band_warns)
-                        # Fast full-page render (<= 16M px) to extract title-block metadata (OD/SMYS/Grade/DP)
-                        est_meta_px = max(1.0, (rect.width * 120.0 / 72.0) * (rect.height * 120.0 / 72.0))
-                        meta_dpi = 120 if est_meta_px <= 16_000_000 else max(72, int(120.0 * math.sqrt(16_000_000.0 / est_meta_px)))
-                        meta_pix = page.get_pixmap(dpi=meta_dpi)
-                        meta_tokens, _, _ = run_offline_ocr_tokens(meta_pix.tobytes("png"))
-                        if meta_tokens:
-                            meta_lines = tokens_to_lines(meta_tokens)
-                            all_text_parts.append(meta_lines)
-                            feature_text_parts.append(meta_lines)
-                    else:
-                        est_px = max(1.0, (rect.width * 220.0 / 72.0) * (rect.height * 220.0 / 72.0))
-                        render_dpi = 220 if est_px <= 36_000_000 else max(110, int(220.0 * math.sqrt(36_000_000.0 / est_px)))
-                        pix = page.get_pixmap(dpi=render_dpi)
-                        ocr_tokens, _eng, ocr_warn = run_offline_ocr_tokens(pix.tobytes("png"))
-                        if ocr_tokens:
-                            grouped_lines = tokens_to_lines(ocr_tokens)
-                            all_text_parts.append(grouped_lines)
-                            feature_text_parts.append(grouped_lines)
-                            sp_pts, _, _, _, _ = extract_profile_from_tokens(ocr_tokens, filename)
-                            cand_pts = sp_pts if len(sp_pts) >= 2 else _extract_tabular_lines(grouped_lines, filename)
-                            if cand_pts:
-                                cand_pts, san_warns = sanitize_profile_points(cand_pts, filename)
-                                if cand_pts:
-                                    points.extend(cand_pts)
-                                    warnings.extend(san_warns)
+                    rect = page.rect
+                    handled_scanned_special = False
+                    if run_offline_ocr_tokens is _DEFAULT_OCR_TOKENS_FN:
+                        # Orientation-aware preflight when portrait scan or fast meta render detects rotated/graphical sheet
+                        preflight_dpi = 160 if rect.height > rect.width else 120
+                        est_pf_px = max(1.0, (rect.width * preflight_dpi / 72.0) * (rect.height * preflight_dpi / 72.0))
+                        pf_dpi = preflight_dpi if est_pf_px <= 24_000_000 else max(90, int(preflight_dpi * math.sqrt(24_000_000.0 / est_pf_px)))
+                        pf_pix = page.get_pixmap(dpi=pf_dpi, alpha=False)
+                        with Image.open(io.BytesIO(pf_pix.tobytes("png"))) as raw_pf:
+                            pf_img = ImageOps.autocontrast(raw_pf.convert("RGB"), cutoff=1)
+                        oriented_img, rot_deg, pf_tokens, _pf_eng, pf_warn = auto_orient_scanned_page(pf_img)
+                        if is_hydrotest_section_profile(pf_tokens):
+                            sub_sheet = parse_hydrotest_section_profile_image(
+                                oriented_img, filename, page_idx=page_idx, initial_tokens=pf_tokens
+                            )
+                            points.extend(sub_sheet.points)
+                            direct_wt_segs.extend(sub_sheet.wt_segments)
+                            direct_features.extend(sub_sheet.features)
+                            direct_waters.extend(sub_sheet.water_sources)
+                            warnings.extend(sub_sheet.warnings)
+                            if pf_tokens:
+                                pf_txt = tokens_to_lines(pf_tokens)
+                                all_text_parts.append(pf_txt)
+                            has_ocr_pts = has_ocr_pts or bool(sub_sheet.points)
+                            has_hydrotest_scanned_pages = True
+                            handled_scanned_special = True
+                        elif rot_deg != 0:
+                            ow, oh = oriented_img.size
+                            rot_band = oriented_img.crop((int(ow * 0.03), int(oh * 0.60), int(ow * 0.92), int(oh * 0.94)))
+                            band_tokens, _eng_b, _wb = ocr_profile_band_image(rot_band)
+                            if band_tokens:
+                                sp_pts, _, _, _, _ = extract_profile_from_tokens(band_tokens, filename)
+                                clean_pts, san_warns = sanitize_profile_points(sp_pts, filename)
+                                if len(clean_pts) >= 5:
+                                    points.extend(clean_pts)
                                     has_ocr_pts = True
-                        elif ocr_warn:
-                            warnings.append(f"{filename} (Sayfa {page_idx + 1}): {ocr_warn}")
+                                    band_txt = tokens_to_lines(band_tokens)
+                                    all_text_parts.append(band_txt)
+                                    feature_text_parts.append(band_txt)
+                                    if pf_tokens:
+                                        all_text_parts.append(tokens_to_lines(pf_tokens))
+                                    warnings.extend(san_warns)
+                                    handled_scanned_special = True
+
+                    if not handled_scanned_special:
+                        # Classic landscape plan-profile: high-DPI orientation-aware tiled profile-band OCR
+                        band_pts, band_txt, band_warns, _eng = _ocr_pdf_profile_band(page, filename)
+                        if len(band_pts) >= 5:
+                            points.extend(band_pts)
+                            has_ocr_pts = True
+                            if band_txt:
+                                all_text_parts.append(band_txt)
+                                feature_text_parts.append(band_txt)
+                            warnings.extend(band_warns)
+                            # Fast full-page render (<= 16M px) to extract title-block metadata (OD/SMYS/Grade/DP)
+                            est_meta_px = max(1.0, (rect.width * 120.0 / 72.0) * (rect.height * 120.0 / 72.0))
+                            meta_dpi = 120 if est_meta_px <= 16_000_000 else max(72, int(120.0 * math.sqrt(16_000_000.0 / est_meta_px)))
+                            meta_pix = page.get_pixmap(dpi=meta_dpi)
+                            meta_tokens, _, _ = run_offline_ocr_tokens(meta_pix.tobytes("png"))
+                            if meta_tokens:
+                                meta_lines = tokens_to_lines(meta_tokens)
+                                all_text_parts.append(meta_lines)
+                                feature_text_parts.append(meta_lines)
+                        else:
+                            est_px = max(1.0, (rect.width * 220.0 / 72.0) * (rect.height * 220.0 / 72.0))
+                            render_dpi = 220 if est_px <= 36_000_000 else max(110, int(220.0 * math.sqrt(36_000_000.0 / est_px)))
+                            pix = page.get_pixmap(dpi=render_dpi)
+                            ocr_tokens, _eng, ocr_warn = run_offline_ocr_tokens(pix.tobytes("png"))
+                            if ocr_tokens:
+                                grouped_lines = tokens_to_lines(ocr_tokens)
+                                all_text_parts.append(grouped_lines)
+                                feature_text_parts.append(grouped_lines)
+                                sp_pts, _, _, _, _ = extract_profile_from_tokens(ocr_tokens, filename)
+                                cand_pts = sp_pts if len(sp_pts) >= 2 else _extract_tabular_lines(grouped_lines, filename)
+                                if cand_pts:
+                                    cand_pts, san_warns = sanitize_profile_points(cand_pts, filename)
+                                    if cand_pts:
+                                        points.extend(cand_pts)
+                                        warnings.extend(san_warns)
+                                        has_ocr_pts = True
+                            elif ocr_warn:
+                                warnings.append(f"{filename} (Sayfa {page_idx + 1}): {ocr_warn}")
 
     if has_vector_pts and has_ocr_pts:
         parser_mode = "pdf_mixed"
@@ -1091,21 +1147,80 @@ def parse_pdf_file(file_path: str | Path, original_name: str | None = None) -> P
         parser_mode = "pdf_vector"
 
     combined_text = "\n".join(all_text_parts)
-    combined_feature_text = "\n".join(feature_text_parts) if feature_text_parts else combined_text
+    if feature_text_parts:
+        combined_feature_text = "\n".join(feature_text_parts)
+    elif has_hydrotest_scanned_pages:
+        combined_feature_text = ""
+    else:
+        combined_feature_text = combined_text
     if not points:
         warnings.append(
             f"{filename}: PDF içinden doğrudan KP-kot dizisi çıkarılamadı; doğrulama ekranında kontrol edin veya Excel/DXF yükleyin."
         )
+
+    # Deduplicate shared boundary KPs across multi-page sheets (keep higher-confidence reading)
+    if points:
+        deduped_pts: list[ElevationPoint] = []
+        for p in sorted(points, key=lambda x: (x.kp_m, -x.confidence)):
+            if deduped_pts and abs(p.kp_m - deduped_pts[-1].kp_m) <= 0.1:
+                continue
+            deduped_pts.append(p)
+        points = deduped_pts
 
     min_kp = min((p.kp_m for p in points), default=0.0)
     max_kp = max((p.kp_m for p in points), default=0.0)
     od_mm, smys_mpa, grade, design_p, wt_segs, cls_zones, feats, waters, meta_warns = _extract_metadata_from_text(
         combined_text, min_kp, max_kp, feature_text=combined_feature_text
     )
-    if not wt_segs and all_vector_words and max_kp > min_kp:
+    if direct_wt_segs:
+        # Sort and merge touching identical WT segments across sequential pages
+        merged_wt: list[WallThicknessSegment] = []
+        for seg in sorted(direct_wt_segs, key=lambda s: (s.start_kp_m, s.end_kp_m)):
+            s_kp = seg.start_kp_m
+            if merged_wt and s_kp < merged_wt[-1].end_kp_m:
+                s_kp = merged_wt[-1].end_kp_m
+            if seg.end_kp_m <= s_kp + 0.05:
+                continue
+            if (
+                merged_wt
+                and abs(merged_wt[-1].wall_thickness_mm - seg.wall_thickness_mm) < 1e-6
+                and abs(merged_wt[-1].end_kp_m - s_kp) <= 0.5
+            ):
+                merged_wt[-1] = WallThicknessSegment(
+                    start_kp_m=merged_wt[-1].start_kp_m,
+                    end_kp_m=seg.end_kp_m,
+                    wall_thickness_mm=seg.wall_thickness_mm,
+                    od_mm=od_mm,
+                    smys_mpa=smys_mpa,
+                    material_grade=grade or "",
+                    confidence=min(merged_wt[-1].confidence, seg.confidence),
+                )
+            else:
+                merged_wt.append(
+                    WallThicknessSegment(
+                        start_kp_m=round(s_kp, 2),
+                        end_kp_m=seg.end_kp_m,
+                        wall_thickness_mm=seg.wall_thickness_mm,
+                        od_mm=od_mm,
+                        smys_mpa=smys_mpa,
+                        material_grade=grade or "",
+                        confidence=seg.confidence,
+                    )
+                )
+        wt_segs = merged_wt
+    elif not wt_segs and all_vector_words and max_kp > min_kp:
         wt_segs = _extract_wt_band_from_words(
             all_vector_words, filename, min_kp, max_kp, od_mm, smys_mpa, grade
         )
+    if direct_features:
+        feats = deduplicate_features(direct_features + feats, kp_tol_m=15.0)
+    if direct_waters:
+        seen_waters: list[WaterSourcePoint] = []
+        for w_pt in sorted(direct_waters + waters, key=lambda x: x.kp_m):
+            if seen_waters and abs(w_pt.kp_m - seen_waters[-1].kp_m) <= 15.0:
+                continue
+            seen_waters.append(w_pt)
+        waters = seen_waters
     warnings.extend(meta_warns)
     curves = _extract_some_curves_from_text(combined_text)
     if len(curves) < 2 and all_vector_words:

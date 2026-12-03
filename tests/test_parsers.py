@@ -1253,6 +1253,102 @@ def test_scanned_band_ocr_improvements_and_ccw90_mapping():
     assert [p.ground_elev_m for p in p_pts[:3]] == [800.0, 802.5, 805.0]
 
 
+def test_classify_feature_text_irrigation_and_drainage_canals():
+    assert classify_feature_text("Sulama kanalı") == ("wet_stream", False, True)
+    assert classify_feature_text("Drenaj kanalı") == ("dry_stream", False, True)
+
+
+def test_scanned_hydrotest_section_profile_orientation_wt_and_curve(monkeypatch: pytest.MonkeyPatch):
+    from PIL import Image, ImageDraw
+    from section_engine.parsers import scanned_profile_ocr as sp_ocr
+    from section_engine.parsers.common import OcrToken
+
+    w, h = 1400, 1000
+    img = Image.new("RGB", (w, h), (255, 255, 255))
+    draw = ImageDraw.Draw(img)
+
+    # Baseline at y=710 spanning x=200..1200 plus WT dimension bars below
+    draw.line([(200, 710), (1200, 710)], fill=(0, 0, 0), width=2)
+    draw.line([(200, 740), (1200, 740)], fill=(0, 0, 0), width=1)
+    draw.line([(200, 770), (1200, 770)], fill=(0, 0, 0), width=1)
+
+    # Vertical hatched terrain polygon rising from Hs (x=200, y=500 -> 2000m) to Hmax (x=700, y=220 -> 2140m) to Hmin (x=1200, y=620 -> 1940m)
+    def _curve_y(xv: int) -> int:
+        if xv <= 700:
+            t = (xv - 200) / 500.0
+            return int(round(500.0 - 280.0 * t))
+        t = (xv - 700) / 500.0
+        return int(round(220.0 + 400.0 * t))
+
+    poly_pts = [(x, _curve_y(x)) for x in range(200, 1201, 20)] + [(1200, 710), (200, 710)]
+    draw.line([(x, _curve_y(x)) for x in range(200, 1201, 5)], fill=(0, 0, 0), width=2)
+    for x in range(200, 1201, 14):
+        draw.line([(x, _curve_y(x)), (x, 710)], fill=(0, 0, 0), width=1)
+
+    # Synthetic upright tokens (Hs, Hmax, He/Hmin, EM vs YM, Sulama kanalı, WT with '17 51 m' repair, title block)
+    upright_tokens = [
+        OcrToken(text="HİDROSTATİK TEST AKTİVİTESİ PROFİLİ SECTION 23", confidence=0.95, x0=100, y0=40, x1=520, y1=65),
+        OcrToken(text="Hs: 2.000,000", confidence=0.95, x0=70, y0=430, x1=190, y1=450),
+        OcrToken(text="EM: 10+000,00", confidence=0.95, x0=70, y0=452, x1=190, y1=472),
+        OcrToken(text="YM: 09+500,00", confidence=0.95, x0=70, y0=474, x1=190, y1=494),
+        OcrToken(text="Hmax: 2.140,000", confidence=0.95, x0=630, y0=120, x1=770, y1=140),
+        OcrToken(text="EM: 11+000,00", confidence=0.95, x0=630, y0=142, x1=770, y1=162),
+        OcrToken(text="YM: 10+450,00", confidence=0.95, x0=630, y0=164, x1=770, y1=184),
+        OcrToken(text="He/Hmin: 1.940,000", confidence=0.95, x0=1215, y0=560, x1=1360, y1=580),
+        OcrToken(text="EM: 12+000,00", confidence=0.95, x0=1215, y0=582, x1=1350, y1=602),
+        OcrToken(text="YM: 11+400,00", confidence=0.95, x0=1215, y0=604, x1=1350, y1=624),
+        OcrToken(text="Sulama kanalı", confidence=0.92, x0=1215, y0=626, x1=1330, y1=644),
+        OcrToken(text="5,20 mm", confidence=0.95, x0=560, y0=718, x1=640, y1=735),
+        OcrToken(text="1982,49 m", confidence=0.95, x0=560, y0=744, x1=640, y1=762),
+        OcrToken(text="6,40 mm", confidence=0.95, x0=1140, y0=772, x1=1195, y1=788),
+        OcrToken(text="17 51 m", confidence=0.90, x0=1142, y0=790, x1=1195, y1=806),
+        OcrToken(text="EM: 10+000,00 & EM: 12+000,00", confidence=0.95, x0=920, y0=860, x1=1220, y1=885),
+        OcrToken(text="DWG BORU PROFİLİ", confidence=0.95, x0=920, y0=895, x1=1100, y1=915),
+    ]
+
+    def fake_ocr(pil_im, tmp_dir=None):
+        cw, ch = pil_im.size
+        # Landscape upright matches (w, h); 180° inverted is skipped/low-score; portrait rotations yield vertical tokens
+        if cw == w and ch == h:
+            # Differentiate 0° vs 180° by checking top/bottom mean brightness in a tiny anchor spot if needed;
+            # our poly peak is higher (darker near top-center y=220) in 0°, whereas 180° has darker bottom rotated to top
+            return (upright_tokens, "mock", None)
+        return ([OcrToken(text="I", confidence=0.3, x0=10, y0=10, x1=20, y1=80)], "mock", None)
+
+    monkeypatch.setattr(sp_ocr, "ocr_pil_image", fake_ocr)
+
+    # Rotate 90° CW (portrait 1000 x 1400) just like scanner output; auto_orient_scanned_page must pick +90° CCW
+    scanned_portrait = img.rotate(-90, expand=True)
+    assert scanned_portrait.size == (h, w)
+    oriented, rot_deg, probe_toks, _, _ = sp_ocr.auto_orient_scanned_page(scanned_portrait)
+    assert rot_deg == 90
+    assert oriented.size == (w, h)
+    assert sp_ocr.is_hydrotest_section_profile(probe_toks) is True
+
+    sheet = sp_ocr.parse_hydrotest_section_profile_image(oriented, "synth_sec23.pdf", initial_tokens=probe_toks)
+    assert sheet.parser_mode == "scanned_hydrotest_profile"
+    assert len(sheet.points) >= 50
+    # Verify EM chainage strictly preserved (never YM 9500..11400)
+    assert sheet.points[0].kp_m == pytest.approx(10000.0)
+    assert sheet.points[-1].kp_m == pytest.approx(12000.0)
+    # Verify mid peak calibrated close to 2140m within <= 3m and no overshoot beyond 2142m
+    mid_pt = min(sheet.points, key=lambda p: abs(p.kp_m - 11000.0))
+    assert mid_pt.ground_elev_m == pytest.approx(2140.0, abs=3.0)
+    assert max(p.ground_elev_m for p in sheet.points) <= 2142.0
+    assert min(p.ground_elev_m for p in sheet.points) >= 1938.0
+    # Verify WT closure including '17 51 m' repair
+    assert len(sheet.wt_segments) == 2
+    assert sheet.wt_segments[0].wall_thickness_mm == pytest.approx(5.2)
+    assert sheet.wt_segments[0].end_kp_m == pytest.approx(11982.49, abs=0.05)
+    assert sheet.wt_segments[1].wall_thickness_mm == pytest.approx(6.4)
+    assert sheet.wt_segments[1].end_kp_m == pytest.approx(12000.0)
+    # Verify crossing feature mapped to exact EM
+    assert len(sheet.features) == 1
+    assert sheet.features[0].feature_type == "wet_stream"
+    assert sheet.features[0].kp_start_m == pytest.approx(12000.0)
+    assert len(sheet.water_sources) == 1
+
+
 
 
 
