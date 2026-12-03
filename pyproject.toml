@@ -1,6 +1,6 @@
 [project]
 name = "hydrostatik-test-section"
-version = "1.3.0"
+version = "1.4.0"
 description = "Offline pipeline plan-profile reader and NGTL 5007 hydrostatic test section optimizer"
 requires-python = ">=3.11"
 

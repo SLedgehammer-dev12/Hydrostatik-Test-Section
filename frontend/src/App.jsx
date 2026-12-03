@@ -796,7 +796,7 @@ export default function App() {
   ];
 
   const sysCapabilities = [
-    `v${health?.version || '1.3.0'}`,
+    `v${health?.version || '1.4.0'}`,
     'Çevrimdışı',
     health?.dwg2dxf ? 'DWG' : null,
     health?.ocr_engine && health.ocr_engine !== 'none' ? `OCR:${health.ocr_engine}` : null,
@@ -1455,7 +1455,7 @@ export default function App() {
         <UpdateModal
           open={updateModalOpen}
           onClose={() => setUpdateModalOpen(false)}
-          currentVersion={health?.version || '1.3.0'}
+          currentVersion={health?.version || '1.4.0'}
         />
 
         <ProjectsModal

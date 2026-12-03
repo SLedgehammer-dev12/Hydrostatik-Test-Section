@@ -2,6 +2,12 @@
 
 Bu projedeki önemli değişiklikler [Semantic Versioning](https://semver.org/lang/tr/) kurallarına göre aşağıda belgelenir.
 
+## [1.4.0] - 2026-12-03
+
+### Eklendi ve İyileştirildi
+- **Mevcut Test Bölümü Kontrol Modülü:** Belirlenmiş test bölümü paftalarını (çok sayfalı PDF, DWG/DXF, Excel/CSV, taranmış görsel, GIS) ayrı test bölümleri olarak okuma; olumsuz durumlarda her bölüm için manuel `Başlangıç KP`, `Bitiş KP`, `Hs`, `He`, `Hmax`, `Hmin`, et kalınlığı (`WT`) ve lokasyon sınıfı girme/düzenleme; mevcut NGTL 5007 hidrolik motoruyla hesaplama; 2D/3D kesit ve tüm çıktı motorlarıyla (Excel, PDF Profil, Detaylı Rapor, DXF, HYDRO JSON, KMZ) dışa aktarma; proje adı/revizyon/otomatik taslak (`SQLite`) ile kaydetme.
+- **Tüm Okuyucularda Eğik Mesafe (`EM`) KP Önceliği:** Paftada hem `Yatay Mesafe (YM)` hem `Eğik Mesafe (EM)` KP değerleri bulunduğunda boru boyu ve su hacmi doğruluğu için `PDF`, `OCR`, `DWG/DXF` ve `Excel/CSV` okuyucularının tümünde `Eğik Mesafe` KP değerinin birincil seçilmesi.
+
 ## [1.3.0] - 2026-12-03
 
 ### Eklendi ve İyileştirildi
