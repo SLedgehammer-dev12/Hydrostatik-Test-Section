@@ -112,6 +112,7 @@ export default function ExistingSectionAudit({
   onUploadFiles,
   busy = false,
   parsing = false,
+  progressPanel = null,
   auditStale = false,
   error = '',
 }) {
@@ -491,6 +492,7 @@ export default function ExistingSectionAudit({
               </button>
             </div>
           </div>
+          {parsing && progressPanel}
           {selectedFiles.length > 0 && (
             <div className="muted" style={{ fontSize: '0.78rem', marginTop: 8 }}>
               Seçili: {selectedFiles.map((f) => f.name).slice(0, 6).join(', ')}

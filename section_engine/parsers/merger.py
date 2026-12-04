@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from section_engine import progress as _progress
 from section_engine.domain.alignment import populate_3d_alignment
 from section_engine.domain.models import (
     ElevationPoint,
@@ -288,9 +289,10 @@ def parse_and_merge_files(
     sheets: list[ParsedSheet] = []
     partial_errors: list[str] = []
     first_exc: Exception | None = None
-    for fpath, orig_name in files:
+    for file_idx, (fpath, orig_name) in enumerate(files):
         if is_ignored_sidecar_file(orig_name or fpath):
             continue
+        _progress.report_file(file_idx, orig_name or Path(fpath).name)
         try:
             sheets.append(parse_single_file(fpath, original_name=orig_name))
         except Exception as exc:
@@ -321,9 +323,10 @@ def parse_existing_section_files(
     warnings: list[str] = []
     first_exc: Exception | None = None
 
-    for fpath, orig_name in files:
+    for file_idx, (fpath, orig_name) in enumerate(files):
         if is_ignored_sidecar_file(orig_name or fpath):
             continue
+        _progress.report_file(file_idx, orig_name or Path(fpath).name)
         p = Path(fpath)
         try:
             if p.suffix.lower() in PDF_EXTS:

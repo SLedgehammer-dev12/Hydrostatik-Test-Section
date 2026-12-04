@@ -17,6 +17,7 @@ from section_engine.domain.models import (
     WaterSourcePoint,
 )
 
+from .. import progress as _progress
 from .common import (
     CLASS_PATTERN,
     DESIGN_P_PATTERN,
@@ -943,7 +944,10 @@ def parse_pdf_file(file_path: str | Path, original_name: str | None = None) -> P
                 f"{filename}: PDF {total_pages} sayfa içeriyor; ilk {max_pages} sayfa işlendi."
             )
 
-        for page_idx in range(min(total_pages, max_pages)):
+        n_pages_work = min(total_pages, max_pages)
+        _progress.report_pages(0, n_pages_work)
+        for page_idx in range(n_pages_work):
+            _progress.report_pages(page_idx, n_pages_work)
             page = doc[page_idx]
             txt = normalize_turkish_mojibake(page.get_text("text") or "")
             if len(txt.strip()) >= 40:
@@ -1073,6 +1077,9 @@ def parse_pdf_file(file_path: str | Path, original_name: str | None = None) -> P
                         with Image.open(io.BytesIO(pf_pix.tobytes("png"))) as raw_pf:
                             pf_img = ImageOps.autocontrast(raw_pf.convert("RGB"), cutoff=1)
                         oriented_img, rot_deg, pf_tokens, _pf_eng, pf_warn = auto_orient_scanned_page(pf_img)
+                        _progress.report_engine(_pf_eng)
+                        if rot_deg:
+                            _progress.report_orientation(rot_deg)
                         if is_hydrotest_section_profile(pf_tokens):
                             sub_sheet = parse_hydrotest_section_profile_image(
                                 oriented_img, filename, page_idx=page_idx, initial_tokens=pf_tokens
@@ -1285,7 +1292,9 @@ def parse_pdf_to_section_sheets(
             return [parse_pdf_file(path, original_name=original_name)]
 
         # Quick check on first page: if vector text exists, use standard single-sheet parser
+        _progress.report_pages(0, total_pages)
         for page_idx in range(total_pages):
+            _progress.report_pages(page_idx, total_pages)
             page = doc[page_idx]
             txt = normalize_turkish_mojibake(page.get_text("text") or "")
             if len(txt.strip()) >= 40:
@@ -1299,6 +1308,9 @@ def parse_pdf_to_section_sheets(
             with Image.open(io.BytesIO(pf_pix.tobytes("png"))) as raw_pf:
                 pf_img = ImageOps.autocontrast(raw_pf.convert("RGB"), cutoff=1)
             oriented_img, _rot_deg, pf_tokens, _pf_eng, _pf_warn = auto_orient_scanned_page(pf_img)
+            _progress.report_engine(_pf_eng)
+            if _rot_deg:
+                _progress.report_orientation(_rot_deg)
             if not is_hydrotest_section_profile(pf_tokens):
                 return [parse_pdf_file(path, original_name=original_name)]
 

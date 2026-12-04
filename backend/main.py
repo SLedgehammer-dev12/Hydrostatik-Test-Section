@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
+from section_engine import progress
 from section_engine.domain import (
     ElevationPoint,
     ExistingSectionInput,
@@ -327,7 +328,16 @@ def _sanitize_upload_filename(orig_name: str, idx: int) -> str:
     return cleaned
 
 
-async def _run_on_uploaded_files(files: list[UploadFile], worker, *args, **kwargs):
+_JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,64}$")
+
+
+def _sanitize_job_id(job_id: str | None) -> str | None:
+    return job_id if job_id and _JOB_ID_RE.match(job_id) else None
+
+
+async def _run_on_uploaded_files(
+    files: list[UploadFile], worker, *args, job_id: str | None = None, **kwargs
+):
     """Stream uploaded files into an isolated temporary directory and invoke `worker` on them."""
     if not files:
         raise HTTPException(status_code=400, detail="En az bir pafta veya profil dosyası yükleyin.")
@@ -370,8 +380,12 @@ async def _run_on_uploaded_files(files: list[UploadFile], worker, *args, **kwarg
                 await up.close()
             tmp_paths.append((dest, orig_name))
 
+        job_key = _sanitize_job_id(job_id)
+        if job_key:
+            progress.begin_job(job_key, [name for _, name in tmp_paths])
         try:
-            return await run_in_threadpool(worker, tmp_paths, *args, **kwargs)
+            with progress.job_scope(job_key):
+                return await run_in_threadpool(worker, tmp_paths, *args, **kwargs)
         except HTTPException:
             raise
         except ValueError as exc:
@@ -380,15 +394,18 @@ async def _run_on_uploaded_files(files: list[UploadFile], worker, *args, **kwarg
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=422, detail=f"Dosya okunamadı: {exc}") from exc
+        finally:
+            progress.finish_job(job_key)
 
 
 @app.post("/api/parse", response_model=ParseResponse)
 async def parse_uploaded_files(
     files: list[UploadFile] = File(...),
     project_name: str = Form("Boru Hattı Projesi"),
+    job_id: str | None = Form(None),
 ) -> ParseResponse:
     profile, summaries = await _run_on_uploaded_files(
-        files, parse_and_merge_files, project_name=project_name
+        files, parse_and_merge_files, project_name=project_name, job_id=job_id
     )
     return ParseResponse(
         profile=profile,
@@ -398,12 +415,22 @@ async def parse_uploaded_files(
     )
 
 
+@app.get("/api/progress/{job_id}")
+def read_progress(job_id: str) -> dict:
+    key = _sanitize_job_id(job_id)
+    snap = progress.snapshot(key) if key else None
+    if snap is None:
+        raise HTTPException(status_code=404, detail="İlerleme kaydı bulunamadı.")
+    return snap
+
+
 @app.post("/api/audit/parse-sections", response_model=AuditParseResponse)
 async def audit_parse_sections(
     files: list[UploadFile] = File(...),
+    job_id: str | None = Form(None),
 ) -> AuditParseResponse:
     sections, detected_meta, warnings = await _run_on_uploaded_files(
-        files, parse_existing_section_files
+        files, parse_existing_section_files, job_id=job_id
     )
     return AuditParseResponse(
         sections=sections,

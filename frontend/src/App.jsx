@@ -22,7 +22,9 @@ import ExportPanel from './components/ExportPanel.jsx';
 import ExistingSectionAudit from './components/ExistingSectionAudit.jsx';
 import UpdateModal from './components/UpdateModal.jsx';
 import ProjectsModal from './components/ProjectsModal.jsx';
+import OcrProgressPanel from './components/OcrProgressPanel.jsx';
 import { formatKp, fmtNum } from './utils/formatters.js';
+import { newJobId } from './utils/ocrProgress.js';
 
 const DEFAULT_AUDIT_PIPE_SPEC = {
   od_mm: 406.4,
@@ -93,6 +95,10 @@ export default function App() {
   const [auditSections, setAuditSections] = useState([]);
   const [auditWarnings, setAuditWarnings] = useState([]);
   const [auditParsing, setAuditParsing] = useState(false);
+  const [ocrJob, setOcrJob] = useState(null); // { jobId, fileCount, startedAt }
+  const [ocrProgress, setOcrProgress] = useState(null);
+  const [ocrElapsedS, setOcrElapsedS] = useState(0);
+  const ocrPollRef = useRef(null);
   const [auditStale, setAuditStale] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -388,6 +394,40 @@ export default function App() {
     fetch('/api/autosave', { method: 'DELETE' }).catch(() => {});
   };
 
+  const stopOcrJob = () => {
+    if (ocrPollRef.current) {
+      clearInterval(ocrPollRef.current);
+      ocrPollRef.current = null;
+    }
+    setOcrJob(null);
+    setOcrProgress(null);
+    setOcrElapsedS(0);
+  };
+
+  /** Okuma isteği sürerken `/api/progress/{jobId}` yoklanır; süre sayacı her saniye güncellenir. */
+  const startOcrJob = (fileCount) => {
+    stopOcrJob();
+    const jobId = newJobId();
+    const startedAt = Date.now();
+    setOcrJob({ jobId, fileCount, startedAt });
+    setOcrProgress(null);
+    setOcrElapsedS(0);
+    ocrPollRef.current = setInterval(async () => {
+      setOcrElapsedS((Date.now() - startedAt) / 1000);
+      try {
+        const r = await fetch(`/api/progress/${jobId}`);
+        if (r.ok) setOcrProgress(await r.json());
+      } catch {
+        // geçici ağ hatası: bir sonraki yoklamada tekrar denenir
+      }
+    }, 700);
+    return jobId;
+  };
+
+  useEffect(() => () => {
+    if (ocrPollRef.current) clearInterval(ocrPollRef.current);
+  }, []);
+
   const handleUploadAndParse = async () => {
     if (files.length === 0) {
       setError('Lütfen en az bir DWG, DXF, PDF, görsel veya Excel/CSV dosyası seçin.');
@@ -395,9 +435,11 @@ export default function App() {
     }
     setBusy(true);
     setError('');
+    const jobId = startOcrJob(files.length);
     try {
       const form = new FormData();
       form.append('project_name', projectName);
+      form.append('job_id', jobId);
       files.forEach((f) => form.append('files', f));
       const resp = await fetch('/api/parse', { method: 'POST', body: form });
       const data = await resp.json();
@@ -416,6 +458,7 @@ export default function App() {
     } catch (err) {
       setError(formatNetworkError(err, 'Pafta okunamadı.'));
     } finally {
+      stopOcrJob();
       setBusy(false);
     }
   };
@@ -448,8 +491,10 @@ export default function App() {
     if (!pickedFiles || pickedFiles.length === 0) return;
     setAuditParsing(true);
     setError('');
+    const jobId = startOcrJob(pickedFiles.length);
     try {
       const form = new FormData();
+      form.append('job_id', jobId);
       pickedFiles.forEach((f) => form.append('files', f));
       const resp = await fetch('/api/audit/parse-sections', { method: 'POST', body: form });
       const data = await resp.json().catch(() => null);
@@ -489,6 +534,7 @@ export default function App() {
     } catch (err) {
       setError(formatNetworkError(err, 'Bölüm paftaları okunamadı.'));
     } finally {
+      stopOcrJob();
       setAuditParsing(false);
     }
   };
@@ -1061,6 +1107,11 @@ export default function App() {
             onUploadFiles={handleAuditUploadFiles}
             busy={busy}
             parsing={auditParsing}
+            progressPanel={
+              ocrJob ? (
+                <OcrProgressPanel progress={ocrProgress} elapsedS={ocrElapsedS} fileCount={ocrJob.fileCount} />
+              ) : null
+            }
             auditStale={auditStale}
             error={error}
           />
@@ -1177,6 +1228,9 @@ export default function App() {
                 >
                   {busy ? 'Paftalar Okunuyor...' : 'Paftaları Oku ve Birleştir'}
                 </button>
+                {ocrJob && workspaceMode === 'planner' && (
+                  <OcrProgressPanel progress={ocrProgress} elapsedS={ocrElapsedS} fileCount={ocrJob.fileCount} />
+                )}
               </div>
 
               <div className="card">
