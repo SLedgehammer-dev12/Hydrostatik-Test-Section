@@ -2,6 +2,11 @@
 
 Bu projedeki önemli değişiklikler [Semantic Versioning](https://semver.org/lang/tr/) kurallarına göre aşağıda belgelenir.
 
+## [1.5.1] - 2026-12-04
+
+### Eklendi ve İyileştirildi
+- **Canlı Pafta Okuma / OCR İlerleme Paneli:** Pafta okuma ve Mevcut Test Bölümü Kontrol modülündeki okuma sırasında toplam yüzde, geçen süre ve tahmini kalan süre, `Sayfa X / Y`, çok dosyalı yüklemede dosya sırası, OCR motoru, algılanan sayfa yönü ve dört aşamalı adım listesi gösterilir. Arayüz yeni `GET /api/progress/{job_id}` ucunu yoklar; `pdf_parser` ve `merger` sayfa, yön ve motor bilgisini bildirir.
+
 ## [1.5.0] - 2026-12-03
 
 ### Eklendi ve İyileştirildi

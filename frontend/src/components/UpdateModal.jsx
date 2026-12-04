@@ -16,7 +16,7 @@ function formatBytes(bytes) {
   return `${mb.toFixed(1)} MB`;
 }
 
-export default function UpdateModal({ open, onClose, currentVersion = '1.5.0' }) {
+export default function UpdateModal({ open, onClose, currentVersion = '1.5.1' }) {
   const [checking, setChecking] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [info, setInfo] = useState(null);
