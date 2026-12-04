@@ -51,3 +51,13 @@ def test_parse_with_job_id_completes_and_marks_done(tmp_path):
     assert r.status_code == 200
     snap = client.get("/api/progress/job_parse_0001").json()
     assert snap["done"] is True and snap["file_name"] == "p.dxf"
+
+
+def test_update_offline_message_mentions_proxy_env(monkeypatch):
+    from section_engine import updater
+
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")
+    assert "HTTPS_PROXY=http://127.0.0.1:9" in updater._proxy_hint()
+    for key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
+        monkeypatch.delenv(key, raising=False)
+    assert updater._proxy_hint() == ""

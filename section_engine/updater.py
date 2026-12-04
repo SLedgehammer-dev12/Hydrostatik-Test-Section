@@ -147,6 +147,18 @@ def _urlopen(req: urllib.request.Request, timeout: float):
     return urllib.request.urlopen(req, timeout=timeout)
 
 
+def _proxy_hint() -> str:
+    """Uygulama süreci HTTP(S)_PROXY ortam değişkeniyle başlatıldıysa, ulaşılamayan proxy'yi belirtir."""
+    for key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
+        val = os.environ.get(key)
+        if val:
+            return (
+                f" — Uygulama '{key}={val}' proxy ayarıyla başlatılmış; proxy erişilemiyorsa "
+                "uygulamayı bu değişken olmadan (kendi Terminal'inizden) yeniden başlatın."
+            )
+    return ""
+
+
 def check_for_updates(timeout_s: float = 8.0) -> dict:
     """Check GitHub Releases latest endpoint for a newer HydroSection version."""
     api_url = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
@@ -202,7 +214,10 @@ def check_for_updates(timeout_s: float = 8.0) -> dict:
         return {
             **base_fallback,
             "status": "offline",
-            "message": f"Güncelleme sunucusuna bağlanılamadı (çevrimdışı çalışma devam ediyor): {exc}",
+            "message": (
+                f"Güncelleme sunucusuna bağlanılamadı (çevrimdışı çalışma devam ediyor): {exc}"
+                f"{_proxy_hint()}"
+            ),
         }
 
     tag_name = str(payload.get("tag_name") or "")
