@@ -2,6 +2,13 @@
 
 Bu projedeki önemli değişiklikler [Semantic Versioning](https://semver.org/lang/tr/) kurallarına göre aşağıda belgelenir.
 
+## [1.5.2] - 2026-12-07
+
+### Düzeltildi ve Sertleştirildi
+- **Güncelleyici URL/Redirect Güvenliği & SQLite Eşzamanlılığı:** `updater.py` içinde URL yol geçişi (`..`, `%2e%2e`, `\`, userinfo/port) reddedildi ve ara redirect adımlarını izin listesine karşı doğrulayan `_SafeRedirectHandler` eklendi. `project_db.py` yazma işlemleri `BEGIN IMMEDIATE` transaction'ına alındı, `PRAGMA journal_mode=WAL` yalnızca şema başlatmada çalıştırıldı, `get_project_store()` kilitle korundu ve Audit autosave'de `None` KP çökmesi giderildi. Frozen Windows kurulumlarında `stdio.log` ayrılarak log döndürme (`WinError 32`) hatası önlendi.
+- **NGTL 5007 Fizik, Optimizasyon ve Rapor Tutarlılığı:** Tek kısmi et kalınlığı (`wt_segments`) veya lokasyon sınıfı (`class_zones`) bölgesi için `split_on_wt_change` / `split_on_class_change` ve `has_multiple_wall_thicknesses` düzeltildi; `local_smys_check=True` altında 3 ondalık KP yuvarlama uyumu ve Detaylı PDF Raporu `(Shoop)max` / SMYS Referans Tablosu tutarlılığı sağlandı; `< 6 °C` düşük sıcaklıklarda `B` katsayısının fiziksel işareti korundu; `format_kp` kilometre sınır taşması (`0+1000`), `_synthesize_existing_section_points` `Hmin` KP çakışması / `pipe_elev_m` desteği ve dik Sınıf 3/4 seyrek profil sıklaştırması düzeltildi; kopya enterpolasyon/ölü kodlar temizlendi.
+- **Arayüz ve Operatör İş Akışı Güvenliği:** Planlama (Planner) ve Mevcut Test Bölümü Kontrolü (Audit) modlarının `profile`/`plan` state'leri ayrıldı; çoklu et kalınlığı stratejisi için açık operatör onayı zorunlu kılındı; FastAPI 422 doğrulama hataları `[object Object]` yerine okunur gösterildi; Audit `%SMYS` üst sınırı `100` ile eşitlendi; üst çubuk Audit butonu satır doğrulamasına bağlandı; `%0` OCR güveni ve düşük güven uyarı rozetleri korundu; `dP/dT (bar/°C)` birimi ve Audit 3D `mode="sections"` eklendi; sürükleme/kilit/Undo senkronizasyonu ve `1000+ km` KP girişi düzeltildi.
+
 ## [1.5.1] - 2026-12-04
 
 ### Eklendi ve İyileştirildi
