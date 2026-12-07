@@ -5,6 +5,7 @@ import re
 import shutil
 import sys
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -587,12 +588,15 @@ def export_geojson(req: ExportRequest) -> Response:
 
 
 _project_store: ProjectStore | None = None
+_project_store_lock = threading.Lock()
 
 
 def get_project_store() -> ProjectStore:
     global _project_store
     if _project_store is None:
-        _project_store = ProjectStore()
+        with _project_store_lock:
+            if _project_store is None:
+                _project_store = ProjectStore()
     return _project_store
 
 

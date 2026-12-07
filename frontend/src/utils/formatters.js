@@ -2,7 +2,7 @@ export function parseKpInput(raw) {
   if (raw === null || raw === undefined) return null;
   const text = String(raw).trim().replace(/\s+/g, '');
   if (!text) return null;
-  const kpMatch = /^(-?\d{1,3})\+(\d{1,3}(?:[.,]\d+)?)$/.exec(text);
+  const kpMatch = /^(-?\d+)\+(\d{1,3}(?:[.,]\d+)?)$/.exec(text);
   if (kpMatch) {
     const km = Number(kpMatch[1]);
     const rem = Number(kpMatch[2].replace(',', '.'));
@@ -34,6 +34,29 @@ export function fmtNum(val, digits = 2) {
     minimumFractionDigits: digits,
     maximumFractionDigits: digits,
   });
+}
+
+export function extractApiError(data, fallback = 'İşlem başarısız oldu.') {
+  const detail = data?.detail;
+  if (!detail) return fallback;
+  if (typeof detail === 'string') return detail;
+  if (Array.isArray(detail)) {
+    const msgs = detail
+      .map((item) => {
+        if (typeof item === 'string') return item;
+        const loc = Array.isArray(item?.loc)
+          ? item.loc.filter((part) => part !== 'body').join('.')
+          : '';
+        const msg = item?.msg || JSON.stringify(item);
+        return loc ? `${loc}: ${msg}` : msg;
+      })
+      .filter(Boolean);
+    return msgs.length > 0 ? msgs.join(' · ') : fallback;
+  }
+  if (typeof detail === 'object') {
+    return detail.message || JSON.stringify(detail);
+  }
+  return String(detail);
 }
 
 export const FEATURE_LABELS = {

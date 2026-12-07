@@ -20,7 +20,7 @@ from section_engine.domain.models import (
     SectioningPlanResult,
     format_kp,
 )
-from section_engine.domain.physics import slice_elevation_points
+from section_engine.domain.physics import interpolate_elevation, slice_elevation_points
 
 _SECTION_HEX = ["#0284c7", "#0d9488", "#d97706", "#7c3aed", "#059669", "#2563eb"]
 
@@ -31,29 +31,6 @@ def _hex_to_kml_aabbggrr(hex_color: str, alpha: str = "ff") -> str:
         return f"{alpha}c78402"
     rr, gg, bb = h[0:2], h[2:4], h[4:6]
     return f"{alpha}{bb}{gg}{rr}"
-
-
-def _interpolate_elev_pts(sorted_pts: list[ElevationPoint], kp_m: float) -> float:
-    if not sorted_pts:
-        return 0.0
-    if kp_m <= sorted_pts[0].kp_m:
-        return sorted_pts[0].effective_elevation_m()
-    if kp_m >= sorted_pts[-1].kp_m:
-        return sorted_pts[-1].effective_elevation_m()
-    lo, hi = 0, len(sorted_pts) - 1
-    while lo + 1 < hi:
-        mid = (lo + hi) // 2
-        if sorted_pts[mid].kp_m <= kp_m:
-            lo = mid
-        else:
-            hi = mid
-    span = sorted_pts[hi].kp_m - sorted_pts[lo].kp_m
-    if span <= 1e-6:
-        return sorted_pts[lo].effective_elevation_m()
-    frac = (kp_m - sorted_pts[lo].kp_m) / span
-    e0 = sorted_pts[lo].effective_elevation_m()
-    e1 = sorted_pts[hi].effective_elevation_m()
-    return e0 + frac * (e1 - e0)
 
 
 def _safe_cdata(html_str: str) -> str:
@@ -212,7 +189,7 @@ def export_kmz_bytes(
         lat, lon = tm_to_wgs84(
             ex, ny, cfg.crs_type, cfg.central_meridian, cfg.utm_zone, swap_xy=cfg.swap_xy
         )
-        elev = _interpolate_elev_pts(sorted_pts, kp_m)
+        elev = interpolate_elevation(sorted_pts, kp_m)
         return (lon, lat, elev)
 
     mid_lon, mid_lat, mid_el = to_lonlat_elev(0.5 * (profile.min_kp_m + profile.max_kp_m))

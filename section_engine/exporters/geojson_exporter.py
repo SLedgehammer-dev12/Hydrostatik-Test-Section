@@ -5,8 +5,7 @@ import json
 from section_engine.domain.alignment import build_utm_evaluator
 from section_engine.domain.geodesy import KmzCrsConfig, tm_to_wgs84
 from section_engine.domain.models import PipelineProfile, SectioningPlanResult, format_kp
-from section_engine.domain.physics import slice_elevation_points
-from section_engine.exporters.kmz_exporter import _interpolate_elev_pts
+from section_engine.domain.physics import interpolate_elevation, slice_elevation_points
 
 
 def export_geojson_bytes(
@@ -34,7 +33,7 @@ def export_geojson_bytes(
         lat, lon = tm_to_wgs84(
             ex, ny, cfg.crs_type, cfg.central_meridian, cfg.utm_zone, swap_xy=cfg.swap_xy
         )
-        el = _interpolate_elev_pts(sorted_pts, kp_m)
+        el = interpolate_elevation(sorted_pts, kp_m)
         return [round(lon, 7), round(lat, 7), round(el, 2)]
 
     features: list[dict] = []

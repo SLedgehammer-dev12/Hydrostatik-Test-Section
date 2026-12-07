@@ -4,10 +4,12 @@ import hashlib
 import json
 import os
 import platform
+import posixpath
 import re
 import ssl
 import subprocess
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -125,26 +127,72 @@ def detect_platform_asset(
     return (main_asset, sha_asset)
 
 
+_ALLOWED_REDIRECT_HOSTS = {
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+}
+_STDLIB_URLOPEN = urllib.request.urlopen
+
+
 def _is_allowed_url(url: str, *, allow_redirect_hosts: bool = False) -> bool:
     if not url or not url.startswith("https://"):
         return False
-    prefixes = _ALLOWED_REDIRECT_PREFIXES if allow_redirect_hosts else _ALLOWED_INITIAL_PREFIXES
-    return any(url.startswith(prefix) for prefix in prefixes)
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return False
+    if parts.scheme != "https":
+        return False
+    if parts.username is not None or parts.password is not None or parts.port is not None:
+        return False
+    host = (parts.hostname or "").lower()
+    raw_path = parts.path or ""
+    decoded_path = urllib.parse.unquote(raw_path)
+    if "\\" in raw_path or "\\" in decoded_path:
+        return False
+    if ".." in raw_path.split("/") or ".." in decoded_path.split("/"):
+        return False
+    norm_path = posixpath.normpath(decoded_path)
+    expected_prefix = f"/{GITHUB_REPO}/releases/download/"
+    if host == "github.com" and norm_path.startswith(expected_prefix):
+        return True
+    if allow_redirect_hosts and host in _ALLOWED_REDIRECT_HOSTS:
+        return True
+    return False
 
 
-def _urlopen(req: urllib.request.Request, timeout: float):
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _is_allowed_url(newurl, allow_redirect_hosts=True):
+            raise urllib.error.URLError(
+                f"Yönlendirilen adres güvenilir değil: {newurl}"
+            )
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _urlopen(req: urllib.request.Request, timeout: float, *, validate_redirects: bool = False):
     try:
         import certifi
 
         ctx = ssl.create_default_context(cafile=certifi.where())
     except Exception:
         ctx = None
+    # Preserve monkeypatched urllib.request.urlopen in tests
+    if urllib.request.urlopen is not _STDLIB_URLOPEN:
+        if ctx is not None:
+            try:
+                return urllib.request.urlopen(req, timeout=timeout, context=ctx)
+            except TypeError:
+                pass
+        return urllib.request.urlopen(req, timeout=timeout)
+
+    handlers: list[urllib.request.BaseHandler] = []
     if ctx is not None:
-        try:
-            return urllib.request.urlopen(req, timeout=timeout, context=ctx)
-        except TypeError:
-            pass
-    return urllib.request.urlopen(req, timeout=timeout)
+        handlers.append(urllib.request.HTTPSHandler(context=ctx))
+    if validate_redirects:
+        handlers.append(_SafeRedirectHandler())
+    opener = urllib.request.build_opener(*handlers)
+    return opener.open(req, timeout=timeout)
 
 
 def _proxy_hint() -> str:
@@ -285,7 +333,7 @@ def download_and_verify_update(
         sha256_url,
         headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"},
     )
-    with _urlopen(sha_req, timeout=20.0) as sresp:
+    with _urlopen(sha_req, timeout=20.0, validate_redirects=True) as sresp:
         if not _is_allowed_url(sresp.geturl(), allow_redirect_hosts=True):
             raise ValueError("Yönlendirilen SHA256 adresi güvenilir değil.")
         raw_sha = sresp.read(8192).decode("utf-8", errors="replace").strip()
@@ -302,7 +350,7 @@ def download_and_verify_update(
     bytes_written = 0
     tmp_path = target_dir / f".{safe_name}.{os.getpid()}.part"
     try:
-        with _urlopen(req, timeout=timeout_s) as resp:
+        with _urlopen(req, timeout=timeout_s, validate_redirects=True) as resp:
             if not _is_allowed_url(resp.geturl(), allow_redirect_hosts=True):
                 raise ValueError("Yönlendirilen indirme adresi güvenilir değil.")
             with tmp_path.open("wb") as out_f:

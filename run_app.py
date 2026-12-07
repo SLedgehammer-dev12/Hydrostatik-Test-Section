@@ -61,7 +61,8 @@ def _configure_logging() -> Path:
         log_path.parent.mkdir(parents=True, exist_ok=True)
         if getattr(sys, "frozen", False):
             if sys.stdout is None or sys.stderr is None:
-                stream = open(log_path, "a", encoding="utf-8", buffering=1)  # noqa: SIM115
+                stdio_path = log_path.with_name("stdio.log")
+                stream = open(stdio_path, "a", encoding="utf-8", buffering=1)  # noqa: SIM115
                 _STDIO_LOG_STREAM = stream
                 if sys.stdout is None:
                     sys.stdout = stream
@@ -162,6 +163,7 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    had_no_stdio = sys.stdout is None or sys.stderr is None
     _harden_windows_process()
     _configure_logging()
 
@@ -179,7 +181,7 @@ def main() -> None:
         ).start()
 
     uvicorn_kwargs: dict = {"host": args.host, "port": port, "reload": False}
-    if getattr(sys, "frozen", False) and (sys.stdout is None or sys.stderr is None):
+    if getattr(sys, "frozen", False) and had_no_stdio:
         uvicorn_kwargs["log_config"] = None
 
     uvicorn.run(app, **uvicorn_kwargs)

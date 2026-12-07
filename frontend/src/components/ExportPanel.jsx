@@ -10,6 +10,7 @@ import {
   Search,
   Download,
 } from 'lucide-react';
+import { extractApiError } from '../utils/formatters';
 
 function trLower(s) {
   return String(s || '').toLocaleLowerCase('tr-TR');
@@ -155,7 +156,7 @@ export default function ExportPanel({ profile, plan }) {
       });
       if (!resp.ok) {
         const errBody = await resp.json().catch(() => null);
-        throw new Error(errBody?.detail || `İndirme hatası (${resp.status})`);
+        throw new Error(extractApiError(errBody, `İndirme hatası (${resp.status})`));
       }
       const blob = await resp.blob();
       const url = URL.createObjectURL(blob);

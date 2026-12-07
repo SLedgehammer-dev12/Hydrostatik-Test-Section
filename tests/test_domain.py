@@ -695,6 +695,91 @@ def test_evaluate_existing_sections_manual_disjoint_and_validation():
         )
 
 
+def test_audit_regressions_format_kp_low_temp_single_wt_and_hmin_collision():
+    from section_engine.domain.models import ExistingSectionInput, format_kp
+    from section_engine.domain.optimizer import _synthesize_existing_section_points
+    from section_engine.domain.physics import water_ab_coefficients
+
+    # 1) format_kp boundary carry (no 0+1000)
+    assert format_kp(999.996) == "1+000"
+    assert format_kp(1999.995) == "2+000"
+
+    # 2) Low-temperature B coefficient must be negative at 2 °C (water contraction below 4 °C)
+    _, b_2c = water_ab_coefficients(2.0, 100.0)
+    assert b_2c < 0.0
+
+    # 3) Single partial WT segment & single partial Class zone trigger splits and has_multiple_wall_thicknesses
+    prof = PipelineProfile(
+        od_mm=406.4,
+        default_wall_thickness_mm=6.4,
+        smys_mpa=415.0,
+        design_pressure_bar=75.0,
+        default_location_class=1,
+        points=[
+            ElevationPoint(kp_m=0.0, ground_elev_m=100.0),
+            ElevationPoint(kp_m=10000.0, ground_elev_m=100.0),
+        ],
+        wt_segments=[WallThicknessSegment(start_kp_m=4000.0, end_kp_m=5000.0, wall_thickness_mm=10.0)],
+        class_zones=[LocationClassZone(start_kp_m=4000.0, end_kp_m=5000.0, location_class=3)],
+    )
+    assert prof.has_multiple_wall_thicknesses is True
+    assert prof.distinct_wall_thicknesses == [6.4, 10.0]
+    plan = optimize_sections(prof, SectioningPolicy(split_on_wt_change=True, split_on_class_change=True))
+    assert 4000.0 in plan.split_kps and 5000.0 in plan.split_kps
+
+    # 4) _synthesize_existing_section_points preserves Hmin when hmax_kp_m == hmin_kp_m == 65%
+    sec_in = ExistingSectionInput(
+        section_no=1,
+        start_kp_m=0.0,
+        end_kp_m=1000.0,
+        hs_m=100.0,
+        he_m=100.0,
+        hmax_m=150.0,
+        hmin_m=50.0,
+        hmax_kp_m=650.0,
+        hmin_kp_m=650.0,
+    )
+    pts = _synthesize_existing_section_points(sec_in)
+    assert min(p.ground_elev_m for p in pts) == pytest.approx(50.0)
+    assert max(p.ground_elev_m for p in pts) == pytest.approx(150.0)
+
+    # 5) 3-decimal split under local_smys_check=True does not drop covering thick-WT segment
+    local_prof = PipelineProfile(
+        od_mm=406.4,
+        default_wall_thickness_mm=6.4,
+        smys_mpa=415.0,
+        design_pressure_bar=75.0,
+        points=[
+            ElevationPoint(kp_m=0.0, ground_elev_m=500.0),
+            ElevationPoint(kp_m=1000.006, ground_elev_m=500.0),
+            ElevationPoint(kp_m=2000.0, ground_elev_m=900.0),
+            ElevationPoint(kp_m=5000.0, ground_elev_m=1000.0),
+        ],
+        wt_segments=[
+            WallThicknessSegment(start_kp_m=0.0, end_kp_m=2000.0, wall_thickness_mm=12.7),
+            WallThicknessSegment(start_kp_m=2000.0, end_kp_m=5000.0, wall_thickness_mm=6.4),
+        ],
+    )
+    res_local = evaluate_section(local_prof, 1000.006, 5000.0, SectioningPolicy(local_smys_check=True))
+    assert res_local.within_pressure_limit is True
+
+    # 6) Sparse steep Class 3 span refines into feasible sections
+    steep_c3 = PipelineProfile(
+        od_mm=406.4,
+        default_wall_thickness_mm=6.4,
+        smys_mpa=415.0,
+        design_pressure_bar=82.0,
+        default_location_class=3,
+        points=[
+            ElevationPoint(kp_m=0.0, ground_elev_m=0.0),
+            ElevationPoint(kp_m=5000.0, ground_elev_m=1000.0),
+        ],
+    )
+    steep_plan = optimize_sections(steep_c3, SectioningPolicy())
+    assert steep_plan.feasible_all is True
+    assert steep_plan.section_count >= 13
+
+
 
 
 

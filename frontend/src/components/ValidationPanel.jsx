@@ -30,6 +30,8 @@ export default function ValidationPanel({
   sheets = [],
   policy,
   distinctWts,
+  wtDecisionConfirmed = true,
+  onConfirmWtDecision,
   preview3dNode = null,
   onProfileChange,
   onPolicyChange,
@@ -72,20 +74,32 @@ export default function ValidationPanel({
   const hasMultiWt = distinctWts.length > 1;
 
   const hydraulicWindow = useMemo(() => {
-    const od = Math.max(10, Number(profile.od_mm) || 406.4);
+    const od = Number(profile.od_mm);
     const minSegWt =
       distinctWts.length > 0
         ? Math.min(...distinctWts)
-        : Number(profile.default_wall_thickness_mm) || 8.0;
-    const wt = Math.max(1, minSegWt);
-    const smys = Math.max(100, Number(profile.smys_mpa) || 415);
-    const pd = Math.max(1, Number(profile.design_pressure_bar) || 75);
+        : Number(profile.default_wall_thickness_mm);
+    const wt = Number(minSegWt);
+    const smys = Number(profile.smys_mpa);
+    const pd = Number(profile.design_pressure_bar);
+    const smysLimit = Number(policy.smys_limit_pct);
+    const margin = Number(policy.pressure_margin_bar);
+    const valid =
+      Number.isFinite(od) && od > 0 &&
+      Number.isFinite(wt) && wt > 0 &&
+      Number.isFinite(smys) && smys > 0 &&
+      Number.isFinite(pd) && pd > 0 &&
+      Number.isFinite(smysLimit) && smysLimit > 0 && smysLimit <= 100 &&
+      Number.isFinite(margin) && margin >= 0;
     const factor = Number(profile.default_location_class) >= 3 ? 1.5 : 1.25;
+    if (!valid) {
+      return { valid: false, factor, wt: 0, pMin: 0, p100: 0, pAllow: 0, dzMax: -1 };
+    }
     const pMin = factor * pd;
     const p100 = ((2.0 * smys * wt) / od) * 10.0;
-    const pAllow = p100 * ((Number(policy.smys_limit_pct) || 100) / 100.0) - (Number(policy.pressure_margin_bar) || 0);
+    const pAllow = p100 * (smysLimit / 100.0) - margin;
     const dzMax = (pAllow - pMin) / 0.09806;
-    return { factor, wt, pMin, p100, pAllow, dzMax };
+    return { valid: true, factor, wt, pMin, p100, pAllow, dzMax };
   }, [
     profile.od_mm,
     profile.default_wall_thickness_mm,
@@ -138,12 +152,15 @@ export default function ValidationPanel({
     ...(preview3dNode ? [{ id: 'p3d', label: '3D Önizleme', count: null }] : []),
   ];
 
-  const windowBadge =
-    hydraulicWindow.dzMax <= 5
+  const windowBadge = !hydraulicWindow.valid
+    ? { cls: 'warn', style: { background: 'var(--danger-bg)', borderColor: 'var(--danger-border)', color: 'var(--danger)' }, text: 'Geçersiz Parametre' }
+    : hydraulicWindow.dzMax <= 5
       ? { cls: 'warn', style: { background: 'var(--danger-bg)', borderColor: 'var(--danger-border)', color: 'var(--danger)' }, text: 'Pencere Kapalı' }
       : hydraulicWindow.dzMax < 50
       ? { cls: 'warn', style: {}, text: `Dar Pencere (${hydraulicWindow.dzMax.toFixed(0)} m)` }
       : { cls: 'ok', style: {}, text: 'Pencere Açık' };
+
+  const needsWtChoice = hasMultiWt && !wtDecisionConfirmed;
 
   return (
     <div className="stack">
@@ -154,24 +171,31 @@ export default function ValidationPanel({
             <strong>
               Çoklu et kalınlığı tespit edildi:{' '}
               <span className="num">{distinctWts.map((w) => `${w} mm`).join(' / ')}</span>
+              {needsWtChoice && ' — Hesaplama öncesi strateji seçin'}
             </strong>
           </div>
           <div className="radio-row">
-            <label className={`radio-pill ${!policy.split_on_wt_change ? 'selected' : ''}`}>
+            <label className={`radio-pill ${wtDecisionConfirmed && !policy.split_on_wt_change ? 'selected' : ''}`}>
               <input
                 type="radio"
                 name="wt_strategy"
-                checked={!policy.split_on_wt_change}
-                onChange={() => updatePolicy('split_on_wt_change', false)}
+                checked={wtDecisionConfirmed && !policy.split_on_wt_change}
+                onChange={() => {
+                  updatePolicy('split_on_wt_change', false);
+                  onConfirmWtDecision?.();
+                }}
               />
               <span>Birleşik test (en düşük kot × en ince et kalınlığı)</span>
             </label>
-            <label className={`radio-pill ${policy.split_on_wt_change ? 'selected' : ''}`}>
+            <label className={`radio-pill ${wtDecisionConfirmed && policy.split_on_wt_change ? 'selected' : ''}`}>
               <input
                 type="radio"
                 name="wt_strategy"
-                checked={policy.split_on_wt_change}
-                onChange={() => updatePolicy('split_on_wt_change', true)}
+                checked={wtDecisionConfirmed && policy.split_on_wt_change}
+                onChange={() => {
+                  updatePolicy('split_on_wt_change', true);
+                  onConfirmWtDecision?.();
+                }}
               />
               <span>Et kalınlığı değişiminde ayrı bölüm aç</span>
             </label>
@@ -1075,7 +1099,17 @@ export default function ValidationPanel({
       </div>
 
       <div className="action-bar">
-        <button type="button" className="btn btn-primary btn-lg" onClick={onOptimize} disabled={busy}>
+        {needsWtChoice && (
+          <span className="muted" style={{ fontSize: '0.82rem' }}>
+            Devam etmek için yukarıda çoklu et kalınlığı stratejisini seçin.
+          </span>
+        )}
+        <button
+          type="button"
+          className="btn btn-primary btn-lg"
+          onClick={onOptimize}
+          disabled={busy || !hydraulicWindow.valid || needsWtChoice}
+        >
           {busy ? 'Bölümler Hesaplanıyor...' : 'Bölümleri Hesapla'}
         </button>
       </div>

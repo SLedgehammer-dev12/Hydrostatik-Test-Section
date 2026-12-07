@@ -125,8 +125,6 @@ def export_pdf_bytes(profile: PipelineProfile, plan: SectioningPlanResult) -> by
 
     # Summary table below chart
     tbl_y = 268.0
-    c.setFillColor(colors.HexColor("#1E3A5F"))
-    c.rect(margin_x, tbl_y, page_w - 2 * margin_x, 18, fill=1, stroke=0)
     cols = [
         ("Bölüm", margin_x + 6),
         ("Başlangıç KP", margin_x + 65),

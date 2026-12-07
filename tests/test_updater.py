@@ -268,3 +268,17 @@ def test_open_downloaded_update_rejects_disallowed_extension(monkeypatch, tmp_pa
     bad_file.write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
     with pytest.raises(ValueError, match="uzantı"):
         open_downloaded_update(str(bad_file))
+
+
+def test_updater_rejects_url_path_traversal_and_unsafe_redirect():
+    from section_engine.updater import _SafeRedirectHandler, _is_allowed_url
+
+    base = "https://github.com/SLedgehammer-dev12/Hydrostatik-Test-Section/releases/download/"
+    assert _is_allowed_url(base + "v1.5.1/HydroSection.dmg") is True
+    assert _is_allowed_url(base + "../../../../evil/repo/releases/download/v1/evil.exe") is False
+    assert _is_allowed_url(base + "%2e%2e/%2e%2e/evil/repo/releases/download/v1/evil.exe") is False
+    assert _is_allowed_url("https://user@github.com/SLedgehammer-dev12/Hydrostatik-Test-Section/releases/download/v1/a.exe") is False
+
+    handler = _SafeRedirectHandler()
+    with pytest.raises(urllib.error.URLError, match="güvenilir değil"):
+        handler.redirect_request(None, None, 302, "Found", {}, "https://evil.example.com/payload.exe")

@@ -40,9 +40,9 @@ const API_GRADE_PRESETS = [
 ];
 
 function makeBlankSection(idx, prevSection = null, defaultWt = 6.4) {
-  const startKp = prevSection ? Number(prevSection.end_kp_m || 0) : 0;
+  const startKp = prevSection ? Number(prevSection.end_kp_m ?? 0) : 0;
   const endKp = startKp + 1000;
-  const startElev = prevSection ? Number(prevSection.he_m || 100) : 100;
+  const startElev = prevSection ? Number(prevSection.he_m ?? 100) : 100;
   return {
     section_no: idx + 1,
     name: `Bölüm ${idx + 1}`,
@@ -73,7 +73,7 @@ function makeBlankSection(idx, prevSection = null, defaultWt = 6.4) {
   };
 }
 
-function validateSectionRow(sec) {
+export function validateSectionRow(sec) {
   const errs = [];
   const sKp = Number(sec.start_kp_m);
   const eKp = Number(sec.end_kp_m);
@@ -92,6 +92,19 @@ function validateSectionRow(sec) {
     }
     if (hmax < Math.max(hs, he) - 0.05) {
       errs.push('Hmax, Hs ve He değerlerinden küçük olamaz.');
+    }
+  }
+  for (const w of sec.wt_segments || []) {
+    const wt = Number(w.wall_thickness_mm);
+    const ws = Number(w.start_kp_m);
+    const we = Number(w.end_kp_m);
+    if (!Number.isFinite(wt) || wt <= 0) {
+      errs.push('Et kalınlığı (WT) 0’dan büyük olmalıdır.');
+      break;
+    }
+    if (!Number.isFinite(ws) || !Number.isFinite(we) || we < ws) {
+      errs.push('WT segmenti Bitiş KP, Başlangıç KP’den küçük olamaz.');
+      break;
     }
   }
   return errs;
@@ -119,6 +132,7 @@ export default function ExistingSectionAudit({
   const [dragOver, setDragOver] = useState(false);
   const [selectedFiles, setSelectedFiles] = useState([]);
   const [expandedWtIdx, setExpandedWtIdx] = useState(null);
+  const [showAllWarnings, setShowAllWarnings] = useState(false);
   const [resultTab, setResultTab] = useState('table'); // 'table' | 'charts' | 'export'
   const [chartView, setChartView] = useState('2d'); // '2d' | '3d' | 'split'
   const [selectedSectionNo, setSelectedSectionNo] = useState('all');
@@ -386,7 +400,7 @@ export default function ExistingSectionAudit({
                 type="number"
                 step="0.5"
                 min={50}
-                max={105}
+                max={100}
                 value={policy.smys_limit_pct}
                 onChange={(e) => handlePolicyField('smys_limit_pct', Number(e.target.value))}
               />
@@ -513,10 +527,20 @@ export default function ExistingSectionAudit({
         <div className="alert-card warning">
           <strong>Okuma Uyarıları ({parseWarnings.length}):</strong>
           <ul className="warn-list">
-            {parseWarnings.slice(0, 8).map((w, idx) => (
+            {(showAllWarnings ? parseWarnings : parseWarnings.slice(0, 8)).map((w, idx) => (
               <li key={idx}>{w}</li>
             ))}
           </ul>
+          {parseWarnings.length > 8 && (
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              style={{ marginTop: 6 }}
+              onClick={() => setShowAllWarnings((v) => !v)}
+            >
+              {showAllWarnings ? 'Daha az göster' : `Tümünü göster (+${parseWarnings.length - 8} uyarı)`}
+            </button>
+          )}
         </div>
       )}
 
@@ -581,7 +605,7 @@ export default function ExistingSectionAudit({
                     new Set(wtSegs.map((w) => Number(w.wall_thickness_mm).toFixed(2)))
                   );
                   const isMultiWt = distinctWts.length > 1 || wtSegs.length > 1;
-                  const lowConf = Number(sec.confidence || 1) < 0.75;
+                  const lowConf = Number(sec.confidence ?? 1) < 0.75;
                   const isWtExpanded = expandedWtIdx === idx;
 
                   return (
@@ -735,19 +759,24 @@ export default function ExistingSectionAudit({
                         <td>
                           <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
                             <span
-                              className={`badge ${
-                                sec.manual_override
-                                  ? 'ok'
-                                  : lowConf
-                                  ? 'warn'
-                                  : 'ok'
-                              }`}
+                              className={`badge ${lowConf ? 'warn' : 'ok'}`}
                               style={{ fontSize: '0.72rem' }}
                             >
                               {sec.manual_override
-                                ? 'Manuel / Düzenlendi'
-                                : `%${Math.round(Number(sec.confidence || 1) * 100)} Güven`}
+                                ? lowConf
+                                  ? `Düzenlendi (%${Math.round(Number(sec.confidence ?? 1) * 100)} OCR)`
+                                  : 'Manuel / Düzenlendi'
+                                : `%${Math.round(Number(sec.confidence ?? 1) * 100)} Güven`}
                             </span>
+                            {Array.isArray(sec.warnings) && sec.warnings.length > 0 && (
+                              <span
+                                className="badge warn"
+                                style={{ fontSize: '0.68rem' }}
+                                title={sec.warnings.join(' · ')}
+                              >
+                                {sec.warnings.length} uyarı
+                              </span>
+                            )}
                             {sec.source_file && sec.source_file !== 'manuel' && (
                               <span
                                 className="muted"
@@ -978,7 +1007,7 @@ export default function ExistingSectionAudit({
                       <th className="num text-right">WT (mm)</th>
                       <th className="num text-right">%SMYS</th>
                       <th className="num text-right">Vp (m³/bar)</th>
-                      <th className="num text-right">dP/dT</th>
+                      <th className="num text-right">dP/dT (bar/°C)</th>
                       <th className="num text-right">Prob</th>
                       <th>Durum</th>
                     </tr>
@@ -1078,8 +1107,9 @@ export default function ExistingSectionAudit({
                   <Pipeline3DViewer
                     profile={profile}
                     plan={plan}
+                    policy={policy}
+                    mode="sections"
                     lockedSplits={[]}
-                    onToggleLock={() => {}}
                     selectedSectionNo={selectedSectionNo}
                     onSelectSectionNo={setSelectedSectionNo}
                     hoveredKp={hoveredKp}

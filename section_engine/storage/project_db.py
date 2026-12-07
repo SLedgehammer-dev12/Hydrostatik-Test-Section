@@ -62,9 +62,18 @@ def _validate_and_summarize(payload: dict[str, Any]) -> tuple[int, int, float, i
     elif is_audit:
         secs = payload.get("auditSections") or []
         section_count = len(secs)
+
+        def _safe_float(val: Any) -> float:
+            if val is None or val == "":
+                return 0.0
+            try:
+                return float(val)
+            except (TypeError, ValueError):
+                return 0.0
+
         total_length_m = round(
             sum(
-                max(float(s.get("end_kp_m", 0.0)) - float(s.get("start_kp_m", 0.0)), 0.0)
+                max(_safe_float(s.get("end_kp_m")) - _safe_float(s.get("start_kp_m")), 0.0)
                 for s in secs
                 if isinstance(s, dict)
             ),
@@ -92,22 +101,35 @@ class ProjectStore:
         self._init_schema()
 
     @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(str(self.db_path), timeout=15.0)
+    def _connect(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(
+            str(self.db_path),
+            timeout=15.0,
+            isolation_level=None if write else "",
+        )
         conn.row_factory = sqlite3.Row
         try:
-            conn.execute("PRAGMA journal_mode=WAL;")
             conn.execute("PRAGMA foreign_keys=ON;")
+            if write:
+                conn.execute("BEGIN IMMEDIATE;")
             yield conn
-            conn.commit()
+            if write:
+                conn.execute("COMMIT;")
+            else:
+                conn.commit()
         except Exception:
-            conn.rollback()
+            if write:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK;")
+            else:
+                conn.rollback()
             raise
         finally:
             conn.close()
 
     def _init_schema(self) -> None:
         with self._connect() as conn:
+            conn.execute("PRAGMA journal_mode=WAL;")
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS projects (
@@ -181,7 +203,7 @@ class ProjectStore:
         payload_json = json.dumps(payload, ensure_ascii=False)
         now = _utc_now_iso()
 
-        with self._connect() as conn:
+        with self._connect(write=True) as conn:
             if project_id:
                 existing = conn.execute(
                     "SELECT current_revision_no FROM projects WHERE id = ?",
@@ -303,7 +325,7 @@ class ProjectStore:
         }
 
     def delete_project(self, project_id: str) -> bool:
-        with self._connect() as conn:
+        with self._connect(write=True) as conn:
             cur = conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
             return cur.rowcount > 0
 
@@ -349,7 +371,7 @@ class ProjectStore:
         clean_name = (project_name or "").strip() or "İsimsiz Taslak"
         now = _utc_now_iso()
         payload_json = json.dumps(payload, ensure_ascii=False)
-        with self._connect() as conn:
+        with self._connect(write=True) as conn:
             conn.execute(
                 """
                 INSERT INTO autosaves (slot, project_id, project_name, updated_at, payload_json)
@@ -391,5 +413,5 @@ class ProjectStore:
         }
 
     def clear_autosave(self, slot: str = "default") -> None:
-        with self._connect() as conn:
+        with self._connect(write=True) as conn:
             conn.execute("DELETE FROM autosaves WHERE slot = ?", (slot,))

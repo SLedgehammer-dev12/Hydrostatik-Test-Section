@@ -131,10 +131,6 @@ def _collect_mandatory_splits(
             mid = 0.5 * (feat.kp_start_m + feat.kp_end_m)
             if lo_limit < mid < hi_limit:
                 mandatory.append(mid)
-        elif feat.force_split and feat.feature_type not in CROSSING_TYPES:
-            mid = 0.5 * (feat.kp_start_m + feat.kp_end_m)
-            if lo_limit < mid < hi_limit:
-                mandatory.append(mid)
         elif (policy.isolate_crossings_as_pretest or feat.isolate_pretest) and feat.feature_type in CROSSING_TYPES:
             pad = policy.crossing_buffer_m if (policy.forbid_header_in_crossings and feat.forbid_header) else 0.0
             pretest_intervals.append((feat.kp_start_m - pad, feat.kp_end_m + pad))
@@ -154,14 +150,14 @@ def _collect_mandatory_splits(
             if lo_limit < right_kp < hi_limit:
                 mandatory.append(right_kp)
 
-    if policy.split_on_wt_change and len(profile.wt_segments) > 1:
+    if policy.split_on_wt_change and profile.wt_segments:
         for seg in profile.wt_segments:
             for boundary in (seg.start_kp_m, seg.end_kp_m):
                 snapped = _snap_outside_forbidden(boundary, active_forbidden, lo_limit, hi_limit)
                 if snapped is not None:
                     mandatory.append(snapped)
 
-    if policy.split_on_class_change and len(profile.class_zones) > 1:
+    if policy.split_on_class_change and profile.class_zones:
         for zone in profile.class_zones:
             for boundary in (zone.start_kp_m, zone.end_kp_m):
                 snapped = _snap_outside_forbidden(boundary, active_forbidden, lo_limit, hi_limit)
@@ -666,7 +662,18 @@ def _solve_span_dp(
         [profile.default_wall_thickness_mm, *[w.wall_thickness_mm for w in profile.wt_segments]],
         default=profile.default_wall_thickness_mm,
     )
-    p_min = 1.25 * profile.design_pressure_bar
+    span_class = max(
+        [
+            profile.default_location_class,
+            *[
+                z.location_class
+                for z in profile.class_zones
+                if z.end_kp_m > span_start + 1e-6 and z.start_kp_m < span_end - 1e-6
+            ],
+        ]
+    )
+    min_factor = 1.50 if span_class >= 3 else 1.25
+    p_min = min_factor * profile.design_pressure_bar
     p_lim = (2.0 * profile.smys_mpa * min_wt / profile.od_mm) * 10.0 * (
         policy.smys_limit_pct / 100.0
     ) - policy.pressure_margin_bar
@@ -685,11 +692,15 @@ def _solve_span_dp(
         elev_step_m=adaptive_elev_step,
     )
     splits, exact_ok = _run_span_dp_candidates(profile, candidates, policy, ctx)
-    if exact_ok or span_pts_count <= len(candidates) - 2:
+    if exact_ok:
         return splits
 
     # High-resolution refinement pass on steep/tight pressure windows when coarse candidates cannot bridge a slope
-    fine_max_cands = min(max(base_max_cands, span_pts_count + 2), 1500)
+    span_elev_lo = _interp_elev_fast(ctx["kps"], ctx["elevs"], span_start)
+    span_elev_hi = _interp_elev_fast(ctx["kps"], ctx["elevs"], span_end)
+    span_dz = abs(span_elev_hi - span_elev_lo)
+    needed_grid = int(math.ceil(span_dz / max(allowable_dz * 0.5, 2.0))) + 4
+    fine_max_cands = min(max(base_max_cands, span_pts_count + 2, needed_grid), 1500)
     fine_cands = _generate_candidates_for_span(
         profile,
         span_start,
@@ -698,6 +709,14 @@ def _solve_span_dp(
         max_candidates=fine_max_cands,
         elev_step_m=max(2.5, allowable_dz * 0.25),
     )
+    if needed_grid > len(fine_cands) and span_end - span_start > 500.0:
+        grid_n = min(max(needed_grid, 20), 250)
+        extra = [
+            span_start + (span_end - span_start) * (k / grid_n)
+            for k in range(1, grid_n)
+            if not _is_forbidden(span_start + (span_end - span_start) * (k / grid_n), forbidden)
+        ]
+        fine_cands = _dedupe_sorted([*fine_cands, *extra], tol_m=1.0, priority_values=[span_start, span_end])
     if len(fine_cands) > len(candidates):
         fine_splits, fine_ok = _run_span_dp_candidates(profile, fine_cands, policy, ctx)
         if fine_ok or len(fine_splits) > len(splits):
@@ -844,10 +863,10 @@ def _synthesize_existing_section_points(sec: ExistingSectionInput) -> list[Eleva
         if (
             sorted_pts[0].kp_m <= s_kp + 1.0
             and sorted_pts[-1].kp_m >= e_kp - 1.0
-            and abs(sorted_pts[0].ground_elev_m - sec.hs_m) <= 0.15
-            and abs(sorted_pts[-1].ground_elev_m - sec.he_m) <= 0.15
-            and abs(max(p.ground_elev_m for p in sorted_pts) - sec.hmax_m) <= 0.15
-            and abs(min(p.ground_elev_m for p in sorted_pts) - sec.hmin_m) <= 0.15
+            and abs(sorted_pts[0].effective_elevation_m() - sec.hs_m) <= 0.15
+            and abs(sorted_pts[-1].effective_elevation_m() - sec.he_m) <= 0.15
+            and abs(max(p.effective_elevation_m() for p in sorted_pts) - sec.hmax_m) <= 0.15
+            and abs(min(p.effective_elevation_m() for p in sorted_pts) - sec.hmin_m) <= 0.15
         ):
             return sorted_pts
 
@@ -860,7 +879,13 @@ def _synthesize_existing_section_points(sec: ExistingSectionInput) -> list[Eleva
         cand_hmin_kp = sec.hmin_kp_m if sec.hmin_kp_m is not None else (s_kp + 0.65 * span)
         kp_min = min(e_kp - min(0.5, span * 0.1), max(s_kp + min(0.5, span * 0.1), float(cand_hmin_kp)))
         if any(abs(kp_min - k) <= 0.25 for k, _ in raw_pts):
-            kp_min = min(e_kp - 0.25, s_kp + 0.65 * span)
+            for frac in (0.65, 0.35, 0.5, 0.25, 0.75):
+                alt_kp = s_kp + frac * span
+                if all(abs(alt_kp - k) > 0.25 for k, _ in raw_pts):
+                    kp_min = alt_kp
+                    break
+            else:
+                kp_min = min(e_kp - 0.1, kp_min + 0.3)
         raw_pts.append((kp_min, float(sec.hmin_m)))
 
     dedup: list[ElevationPoint] = []

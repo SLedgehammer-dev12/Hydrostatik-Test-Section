@@ -19,11 +19,11 @@ import {
 import ValidationPanel from './components/ValidationPanel.jsx';
 import InteractiveProfileChart from './components/InteractiveProfileChart.jsx';
 import ExportPanel from './components/ExportPanel.jsx';
-import ExistingSectionAudit from './components/ExistingSectionAudit.jsx';
+import ExistingSectionAudit, { validateSectionRow } from './components/ExistingSectionAudit.jsx';
 import UpdateModal from './components/UpdateModal.jsx';
 import ProjectsModal from './components/ProjectsModal.jsx';
 import OcrProgressPanel from './components/OcrProgressPanel.jsx';
-import { formatKp, fmtNum } from './utils/formatters.js';
+import { extractApiError, formatKp, fmtNum } from './utils/formatters.js';
 import { newJobId } from './utils/ocrProgress.js';
 
 const DEFAULT_AUDIT_PIPE_SPEC = {
@@ -88,12 +88,15 @@ export default function App() {
   const [sheets, setSheets] = useState([]);
   const [profile, setProfile] = useState(null);
   const [distinctWts, setDistinctWts] = useState([]);
+  const [wtDecisionConfirmed, setWtDecisionConfirmed] = useState(true);
   const [policy, setPolicy] = useState(DEFAULT_POLICY);
   const [plan, setPlan] = useState(null);
   const [lockedSplits, setLockedSplits] = useState([]);
   const [auditPipeSpec, setAuditPipeSpec] = useState(DEFAULT_AUDIT_PIPE_SPEC);
   const [auditSections, setAuditSections] = useState([]);
   const [auditWarnings, setAuditWarnings] = useState([]);
+  const [auditProfile, setAuditProfile] = useState(null);
+  const [auditPlan, setAuditPlan] = useState(null);
   const [auditParsing, setAuditParsing] = useState(false);
   const [ocrJob, setOcrJob] = useState(null); // { jobId, fileCount, startedAt }
   const [ocrProgress, setOcrProgress] = useState(null);
@@ -119,8 +122,15 @@ export default function App() {
   const evalAbortRef = useRef(null);
 
   const canSaveProject = Boolean(
-    profile || (workspaceMode === 'audit' && auditSections.length > 0)
+    profile || auditProfile || (workspaceMode === 'audit' && auditSections.length > 0)
   );
+
+  const hasAuditErrors = auditSections.some((sec) => validateSectionRow(sec).length > 0);
+  const needsWtConfirmation = distinctWts.length > 1 && !wtDecisionConfirmed;
+
+  useEffect(() => () => {
+    evalAbortRef.current?.abort();
+  }, []);
 
   const isDraftablePayload = (p) =>
     Boolean(p?.profile || (p?.workspaceMode === 'audit' && Array.isArray(p?.auditSections) && p.auditSections.length > 0));
@@ -172,6 +182,8 @@ export default function App() {
     auditPipeSpec: overrides.auditPipeSpec !== undefined ? overrides.auditPipeSpec : auditPipeSpec,
     auditSections: overrides.auditSections !== undefined ? overrides.auditSections : auditSections,
     auditWarnings: overrides.auditWarnings !== undefined ? overrides.auditWarnings : auditWarnings,
+    auditProfile: overrides.auditProfile !== undefined ? overrides.auditProfile : auditProfile,
+    auditPlan: overrides.auditPlan !== undefined ? overrides.auditPlan : auditPlan,
   });
 
   const pushHistory = () => {
@@ -182,7 +194,6 @@ export default function App() {
   };
 
   const applySnapshot = (snap) => {
-    skipDirtyRef.current = true;
     setWorkspaceMode(snap.workspaceMode || 'planner');
     setProjectName(snap.projectName || 'Yeni Boru Hattı Projesi');
     setProfile(snap.profile || null);
@@ -194,6 +205,8 @@ export default function App() {
     if (snap.auditPipeSpec) setAuditPipeSpec(snap.auditPipeSpec);
     if (Array.isArray(snap.auditSections)) setAuditSections(snap.auditSections);
     if (Array.isArray(snap.auditWarnings)) setAuditWarnings(snap.auditWarnings);
+    if (snap.auditProfile !== undefined) setAuditProfile(snap.auditProfile);
+    if (snap.auditPlan !== undefined) setAuditPlan(snap.auditPlan);
     setSaveStatus('dirty');
   };
 
@@ -227,7 +240,22 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [historyPast, historyFuture, profile, policy, plan, lockedSplits, projectName]);
+  }, [
+    historyPast,
+    historyFuture,
+    workspaceMode,
+    profile,
+    sheets,
+    policy,
+    plan,
+    lockedSplits,
+    projectName,
+    auditPipeSpec,
+    auditSections,
+    auditWarnings,
+    auditProfile,
+    auditPlan,
+  ]);
 
   useEffect(() => {
     const onBeforeUnload = (e) => {
@@ -328,21 +356,31 @@ export default function App() {
   };
 
   const handleLoadProjectRecord = (record) => {
+    evalAbortRef.current?.abort();
     const p = record?.payload || {};
     const mode = p.workspaceMode === 'audit' ? 'audit' : 'planner';
+    const loadedAuditProfile = p.auditProfile !== undefined ? p.auditProfile : mode === 'audit' ? p.profile || null : null;
+    const loadedAuditPlan = p.auditPlan !== undefined ? p.auditPlan : mode === 'audit' ? p.plan || null : null;
+    const loadedPlannerProfile = mode === 'audit' && p.auditProfile === undefined ? null : p.profile || null;
+    const loadedPlannerPlan = mode === 'audit' && p.auditPlan === undefined ? null : p.plan || null;
     skipDirtyRef.current = true;
     setWorkspaceMode(mode);
-    setProjectName(record?.name || p.projectName || p.profile?.project_name || 'Proje');
-    setProfile(p.profile || null);
+    setProjectName(record?.name || p.projectName || loadedPlannerProfile?.project_name || 'Proje');
+    setProfile(loadedPlannerProfile);
     setSheets(p.sheets || []);
-    setDistinctWts(deriveDistinctWts(p.profile));
+    const wts = deriveDistinctWts(loadedPlannerProfile);
+    setDistinctWts(wts);
+    setWtDecisionConfirmed(true);
     setPolicy(p.policy || DEFAULT_POLICY);
-    setPlan(p.plan || null);
+    setPlan(loadedPlannerPlan);
     setLockedSplits(p.lockedSplits || []);
     setAuditPipeSpec(p.auditPipeSpec || DEFAULT_AUDIT_PIPE_SPEC);
     setAuditSections(Array.isArray(p.auditSections) ? p.auditSections : []);
     setAuditWarnings(Array.isArray(p.auditWarnings) ? p.auditWarnings : []);
+    setAuditProfile(loadedAuditProfile);
+    setAuditPlan(loadedAuditPlan);
     setAuditStale(false);
+    setPlanStale(false);
     setActiveProjectId(record?.id || null);
     setActiveRevisionNo(record?.revision_no || null);
     setSaveStatus('saved');
@@ -352,27 +390,37 @@ export default function App() {
     setSelectedSectionNo('all');
     setError('');
     if (mode === 'planner') {
-      setStep(p.plan ? 3 : 2);
+      setStep(loadedPlannerPlan ? 3 : 2);
     }
   };
 
   const handleRestoreAutosave = () => {
     if (!isDraftablePayload(autosaveDraft?.payload)) return;
+    evalAbortRef.current?.abort();
     const p = autosaveDraft.payload;
     const mode = p.workspaceMode === 'audit' ? 'audit' : 'planner';
+    const loadedAuditProfile = p.auditProfile !== undefined ? p.auditProfile : mode === 'audit' ? p.profile || null : null;
+    const loadedAuditPlan = p.auditPlan !== undefined ? p.auditPlan : mode === 'audit' ? p.plan || null : null;
+    const loadedPlannerProfile = mode === 'audit' && p.auditProfile === undefined ? null : p.profile || null;
+    const loadedPlannerPlan = mode === 'audit' && p.auditPlan === undefined ? null : p.plan || null;
     skipDirtyRef.current = true;
     setWorkspaceMode(mode);
     setProjectName(autosaveDraft.project_name || p.projectName || 'Taslak Proje');
-    setProfile(p.profile || null);
+    setProfile(loadedPlannerProfile);
     setSheets(p.sheets || []);
-    setDistinctWts(deriveDistinctWts(p.profile));
+    setDistinctWts(deriveDistinctWts(loadedPlannerProfile));
+    setWtDecisionConfirmed(true);
     setPolicy(p.policy || DEFAULT_POLICY);
-    setPlan(p.plan || null);
+    setPlan(loadedPlannerPlan);
     setLockedSplits(p.lockedSplits || []);
     setAuditPipeSpec(p.auditPipeSpec || DEFAULT_AUDIT_PIPE_SPEC);
     setAuditSections(Array.isArray(p.auditSections) ? p.auditSections : []);
     setAuditWarnings(Array.isArray(p.auditWarnings) ? p.auditWarnings : []);
+    setAuditProfile(loadedAuditProfile);
+    setAuditPlan(loadedAuditPlan);
     setAuditStale(false);
+    setPlanStale(false);
+    setSelectedSectionNo('all');
     setActiveProjectId(autosaveDraft.project_id || null);
     setActiveRevisionNo(null);
     setSaveStatus('dirty');
@@ -380,7 +428,7 @@ export default function App() {
     setHistoryPast([]);
     setHistoryFuture([]);
     if (mode === 'planner') {
-      setStep(p.plan ? 3 : 2);
+      setStep(loadedPlannerPlan ? 3 : 2);
     }
   };
 
@@ -442,13 +490,17 @@ export default function App() {
       form.append('job_id', jobId);
       files.forEach((f) => form.append('files', f));
       const resp = await fetch('/api/parse', { method: 'POST', body: form });
-      const data = await resp.json();
-      if (!resp.ok) throw new Error(data.detail || 'Pafta okunamadı.');
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok) throw new Error(extractApiError(data, 'Pafta okunamadı.'));
+      const wts = data.distinct_wall_thicknesses || [];
       setProfile(data.profile);
       setSheets(data.sheets || []);
-      setDistinctWts(data.distinct_wall_thicknesses || []);
+      setDistinctWts(wts);
+      setWtDecisionConfirmed(wts.length <= 1);
       setLockedSplits([]);
       setPlan(null);
+      setPlanStale(false);
+      setSelectedSectionNo('all');
       setActiveProjectId(null);
       setActiveRevisionNo(null);
       setHistoryPast([]);
@@ -468,12 +520,20 @@ export default function App() {
     setError('');
     try {
       const resp = await fetch('/api/demo-profile', { method: 'POST' });
-      const data = await resp.json();
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok || !data?.profile) {
+        throw new Error(extractApiError(data, 'Örnek profil yüklenemedi.'));
+      }
+      const wts = data.distinct_wall_thicknesses || [];
       setProfile(data.profile);
+      if (data.profile.project_name) setProjectName(data.profile.project_name);
       setSheets(data.sheets || []);
-      setDistinctWts(data.distinct_wall_thicknesses || []);
+      setDistinctWts(wts);
+      setWtDecisionConfirmed(wts.length <= 1);
       setLockedSplits([]);
       setPlan(null);
+      setPlanStale(false);
+      setSelectedSectionNo('all');
       setActiveProjectId(null);
       setActiveRevisionNo(null);
       setHistoryPast([]);
@@ -498,7 +558,7 @@ export default function App() {
       pickedFiles.forEach((f) => form.append('files', f));
       const resp = await fetch('/api/audit/parse-sections', { method: 'POST', body: form });
       const data = await resp.json().catch(() => null);
-      if (!resp.ok) throw new Error(data?.detail || 'Bölüm paftaları okunamadı.');
+      if (!resp.ok) throw new Error(extractApiError(data, 'Bölüm paftaları okunamadı.'));
 
       const formattedSecs = (data.sections || []).map((s, i) => ({
         ...s,
@@ -515,8 +575,8 @@ export default function App() {
         setAuditSections(merged);
       } else {
         setAuditSections(formattedSecs);
-        setPlan(null);
-        setProfile(null);
+        setAuditPlan(null);
+        setAuditProfile(null);
       }
 
       const meta = data.detected_metadata || {};
@@ -542,6 +602,10 @@ export default function App() {
   const handleAuditEvaluate = async () => {
     if (auditSections.length === 0) {
       setError('Kontrol için en az bir test bölümü ekleyin.');
+      return;
+    }
+    if (hasAuditErrors) {
+      setError('Tablodaki hatalı test bölümü satırlarını düzeltmeden hidrolik kontrol başlatılamaz.');
       return;
     }
     setBusy(true);
@@ -590,9 +654,9 @@ export default function App() {
         }),
       });
       const data = await resp.json().catch(() => null);
-      if (!resp.ok) throw new Error(data?.detail || 'Bölüm kontrolü hesaplanamadı.');
-      setProfile(data.profile);
-      setPlan(data.plan);
+      if (!resp.ok) throw new Error(extractApiError(data, 'Bölüm kontrolü hesaplanamadı.'));
+      setAuditProfile(data.profile);
+      setAuditPlan(data.plan);
       setAuditStale(false);
       setSaveStatus('dirty');
     } catch (err) {
@@ -604,6 +668,7 @@ export default function App() {
 
   const runOptimize = async (customLocked = lockedSplits) => {
     if (!profile) return;
+    evalAbortRef.current?.abort();
     setBusy(true);
     setError('');
     try {
@@ -613,8 +678,8 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ profile, policy: nextPolicy }),
       });
-      const data = await resp.json();
-      if (!resp.ok) throw new Error(data.detail || 'Optimizasyon hatası.');
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok) throw new Error(extractApiError(data, 'Optimizasyon hatası.'));
       pushHistory();
       setPlan(data);
       setPlanStale(false);
@@ -627,7 +692,7 @@ export default function App() {
     }
   };
 
-  const evaluateSplits = async (splitKps, nextLocked = lockedSplits) => {
+  const evaluateSplits = async (splitKps, nextLocked = lockedSplits, rollbackSnap = null) => {
     if (!profile) return;
     if (evalAbortRef.current) {
       evalAbortRef.current.abort();
@@ -647,7 +712,7 @@ export default function App() {
       });
       const data = await resp.json().catch(() => null);
       if (!resp.ok) {
-        throw new Error(data?.detail || `Bölüm değerlendirme hatası (${resp.status})`);
+        throw new Error(extractApiError(data, `Bölüm değerlendirme hatası (${resp.status})`));
       }
       setPlan(data);
       setPlanStale(false);
@@ -655,6 +720,10 @@ export default function App() {
       setError('');
     } catch (err) {
       if (err?.name === 'AbortError') return;
+      if (rollbackSnap) {
+        setPlan(rollbackSnap.plan || null);
+        setLockedSplits(rollbackSnap.lockedSplits || []);
+      }
       setError(formatNetworkError(err, 'Bölüm sınırları güncellenemedi.'));
     }
   };
@@ -684,22 +753,27 @@ export default function App() {
 
     setPlan({ ...plan, split_kps: nextSplits });
     if (commit) {
-      if (dragStartSnapRef.current) {
-        const snap = dragStartSnapRef.current;
+      const snap = dragStartSnapRef.current;
+      if (snap) {
         setHistoryPast((prev) => [...prev.slice(-(MAX_HISTORY_STEPS - 1)), snap]);
         setHistoryFuture([]);
         dragStartSnapRef.current = null;
       }
-      evaluateSplits(nextSplits, nextLocked);
+      evaluateSplits(nextSplits, nextLocked, snap);
     }
   };
 
   const handleToggleLock = (kp) => {
-    setLockedSplits((prev) => {
-      const exists = prev.some((lk) => Math.abs(lk - kp) < 2);
-      if (exists) return prev.filter((lk) => Math.abs(lk - kp) >= 2);
-      return [...prev, kp].sort((a, b) => a - b);
-    });
+    pushHistory();
+    const exists = lockedSplits.some((lk) => Math.abs(lk - kp) < 2);
+    const nextLocked = exists
+      ? lockedSplits.filter((lk) => Math.abs(lk - kp) >= 2)
+      : [...lockedSplits, kp].sort((a, b) => a - b);
+    setLockedSplits(nextLocked);
+    if (plan) {
+      setPlan({ ...plan, locked_split_kps: nextLocked });
+    }
+    setSaveStatus('dirty');
   };
 
   const handleAddSplit = (kp) => {
@@ -1014,7 +1088,8 @@ export default function App() {
                   type="button"
                   className="btn btn-primary btn-sm"
                   onClick={() => runOptimize(lockedSplits)}
-                  disabled={busy}
+                  disabled={busy || needsWtConfirmation}
+                  title={needsWtConfirmation ? 'Önce çoklu et kalınlığı stratejisini seçin' : undefined}
                 >
                   <span>{busy ? 'Hesaplanıyor...' : 'Bölümleri Hesapla'}</span>
                   <ChevronRight size={14} />
@@ -1035,7 +1110,8 @@ export default function App() {
                   type="button"
                   className="btn btn-primary btn-sm"
                   onClick={handleAuditEvaluate}
-                  disabled={busy || auditParsing}
+                  disabled={busy || auditParsing || hasAuditErrors}
+                  title={hasAuditErrors ? 'Önce tablodaki satır hatalarını düzeltin' : undefined}
                 >
                   <Activity size={14} />
                   <span>{busy ? 'Hesaplanıyor...' : 'Hidrolik Kontrolü Hesapla'}</span>
@@ -1085,23 +1161,23 @@ export default function App() {
             pipeSpec={auditPipeSpec}
             sections={auditSections}
             policy={policy}
-            profile={profile}
-            plan={plan}
+            profile={auditProfile}
+            plan={auditPlan}
             parseWarnings={auditWarnings}
             onPipeSpecChange={(nextSpec) => {
               setAuditPipeSpec(nextSpec);
-              setAuditStale(Boolean(plan));
-              if (auditSections.length > 0 || profile) setSaveStatus('dirty');
+              setAuditStale(Boolean(auditPlan));
+              if (auditSections.length > 0 || auditProfile) setSaveStatus('dirty');
             }}
             onSectionsChange={(nextSecs) => {
               setAuditSections(nextSecs);
-              setAuditStale(Boolean(plan));
-              if (nextSecs.length > 0 || profile) setSaveStatus('dirty');
+              setAuditStale(Boolean(auditPlan));
+              if (nextSecs.length > 0 || auditProfile) setSaveStatus('dirty');
             }}
             onPolicyChange={(nextPolicy) => {
               setPolicy(nextPolicy);
-              setAuditStale(Boolean(plan));
-              if (auditSections.length > 0 || profile) setSaveStatus('dirty');
+              setAuditStale(Boolean(auditPlan));
+              if (auditSections.length > 0 || auditProfile) setSaveStatus('dirty');
             }}
             onEvaluate={handleAuditEvaluate}
             onUploadFiles={handleAuditUploadFiles}
@@ -1281,6 +1357,8 @@ export default function App() {
             sheets={sheets}
             policy={policy}
             distinctWts={distinctWts}
+            wtDecisionConfirmed={wtDecisionConfirmed}
+            onConfirmWtDecision={() => setWtDecisionConfirmed(true)}
             preview3dNode={
               <Suspense fallback={<div className="card">3D sahne yükleniyor...</div>}>
                 <Pipeline3DViewer profile={profile} policy={policy} mode="profile" />
@@ -1292,7 +1370,11 @@ export default function App() {
               if (nextProf.project_name && nextProf.project_name !== projectName) {
                 setProjectName(nextProf.project_name);
               }
-              setDistinctWts(deriveDistinctWts(nextProf));
+              const nextWts = deriveDistinctWts(nextProf);
+              if (nextWts.length > 1 && distinctWts.length <= 1) {
+                setWtDecisionConfirmed(false);
+              }
+              setDistinctWts(nextWts);
               if (plan) setPlanStale(true);
               setSaveStatus('dirty');
             }}

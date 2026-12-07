@@ -23,7 +23,6 @@ MAX_TEST_SECTION_LENGTH_M: Final[float] = 20000.0
 MAX_TEST_SECTION_VOLUME_M3: Final[float] = 12500.0
 MAX_PROBE_SPACING_M: Final[float] = 2500.0
 PROBE_END_OFFSET_M: Final[float] = 1.0
-DEFAULT_WATER_DENSITY_15C: Final[float] = 999.1026
 
 
 @functools.lru_cache(maxsize=32)
@@ -65,13 +64,13 @@ def water_ab_coefficients(temp_c: float = 15.0, pressure_bar: float = 100.0) -> 
         kappa_t_pa = float(PropsSI("ISOTHERMAL_COMPRESSIBILITY", "T", t_k, "P", p_pa, "Water"))
         beta_k = float(PropsSI("ISOBARIC_EXPANSION_COEFFICIENT", "T", t_k, "P", p_pa, "Water"))
         a_coeff = max(20.0, kappa_t_pa * 1e11)
-        b_coeff = max(10.0, (beta_k - 3.0 * 1.11e-5) * 1e6)
+        b_coeff = (beta_k - 3.0 * 1.11e-5) * 1e6
         return (round(a_coeff, 4), round(b_coeff, 4))
     except Exception:
         # Smooth analytical fallback calibrated to IAPWS-95 near 0-40 °C, 1-150 bar
         a_coeff = max(35.0, 47.2 - 0.015 * p - 0.11 * (t - 15.0))
-        alpha_w = max(0.45e-4, 1.50e-4 + 1.05e-5 * (t - 15.0) + 1.4e-7 * p)
-        b_coeff = max(10.0, (alpha_w - 3.33e-5) * 1e6)
+        alpha_w = 1.50e-4 + 1.05e-5 * (t - 15.0) + 1.4e-7 * p
+        b_coeff = (alpha_w - 3.33e-5) * 1e6
         return (round(a_coeff, 4), round(b_coeff, 4))
 
 
@@ -284,8 +283,8 @@ def _build_wt_item(
     vol = pipe_internal_volume_m3(od_mm, wt_mm, length_m)
     p100 = smys_pressure_bar(od_mm, wt_mm, smys_mpa)
     return WtBreakdownItem(
-        start_kp_m=round(start_kp_m, 2),
-        end_kp_m=round(end_kp_m, 2),
+        start_kp_m=round(start_kp_m, 3),
+        end_kp_m=round(end_kp_m, 3),
         length_m=round(length_m, 2),
         wall_thickness_mm=round(wt_mm, 3),
         od_mm=round(od_mm, 2),
@@ -410,6 +409,8 @@ def evaluate_section(
     smys_utilization_pct = (p_max_bar / limiting_p_100 * 100.0) if limiting_p_100 > 0 else 999.0
 
     local_exceeded = False
+    worst_local_p = p_max_bar
+    worst_local_elev = min_elev
     if policy.local_smys_check and wt_breakdown:
         max_local_util = 0.0
         worst_local_seg = limiting_seg
@@ -421,7 +422,7 @@ def evaluate_section(
         for s_kp, s_el in check_samples:
             p_loc = p_min_bar + hydraulic_head_bar(max_elev - s_el, policy.water_temp_c)
             covering_segs = [
-                seg for seg in wt_breakdown if seg.start_kp_m - 1e-3 <= s_kp <= seg.end_kp_m + 1e-3
+                seg for seg in wt_breakdown if seg.start_kp_m - 1e-2 <= s_kp <= seg.end_kp_m + 1e-2
             ]
             seg_here = (
                 min(covering_segs, key=lambda seg: seg.p_100_smys_bar)
@@ -434,6 +435,8 @@ def evaluate_section(
                 max_local_util = util
                 worst_local_seg = seg_here
                 worst_local_allow = seg_allow
+                worst_local_p = p_loc
+                worst_local_elev = s_el
             if p_loc > seg_allow + 1e-6:
                 local_exceeded = True
         limiting_seg = worst_local_seg
@@ -455,10 +458,12 @@ def evaluate_section(
             f"Hacim ({total_volume_m3:.1f} m³) maksimum limiti ({policy.max_volume_m3:.1f} m³) aşıyor."
         )
     if not within_pressure:
+        report_p = worst_local_p if policy.local_smys_check else p_max_bar
+        report_elev = worst_local_elev if policy.local_smys_check else min_elev
         reasons.append(
-            f"Pmax ({p_max_bar:.2f} bar), izin verilen %{policy.smys_limit_pct:.1f} SMYS - "
+            f"Pmax ({report_p:.2f} bar), izin verilen %{policy.smys_limit_pct:.1f} SMYS - "
             f"{policy.pressure_margin_bar:.1f} bar marj limitini ({allowable_p_max_bar:.2f} bar) aşıyor "
-            f"(en ince/kritik et kalınlığı {limiting_seg.wall_thickness_mm:.2f} mm, kot {min_elev:.2f} m)."
+            f"(en ince/kritik et kalınlığı {limiting_seg.wall_thickness_mm:.2f} mm, kot {report_elev:.2f} m)."
         )
 
     # NGTL 5007 Sections 6, 13 & 15.2 extended field engineering calculations

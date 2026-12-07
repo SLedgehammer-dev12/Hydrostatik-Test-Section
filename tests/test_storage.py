@@ -98,3 +98,27 @@ def test_project_store_validation_and_autosave(tmp_path: Path):
 
     store.clear_autosave()
     assert store.get_autosave() is None
+
+
+def test_project_store_concurrent_saves_and_audit_none_kp(tmp_path: Path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    store = ProjectStore(tmp_path / "concurrent.db")
+    created = store.save_project("Concurrent", _sample_payload("Concurrent"), note="v1")
+    pid = created["id"]
+
+    def _save_rev(i: int) -> int:
+        rec = store.save_project("Concurrent", _sample_payload("Concurrent"), project_id=pid, note=f"rev-{i}")
+        return rec["revision_no"]
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        revs = sorted(pool.map(_save_rev, range(10)))
+    assert revs == list(range(2, 12))
+
+    # Audit autosave with None/empty KP must not raise TypeError
+    audit_payload = {
+        "workspaceMode": "audit",
+        "auditSections": [{"start_kp_m": None, "end_kp_m": 1000.0}, {"start_kp_m": "", "end_kp_m": None}],
+    }
+    saved = store.save_autosave("Audit Draft", audit_payload)
+    assert saved["project_name"] == "Audit Draft"

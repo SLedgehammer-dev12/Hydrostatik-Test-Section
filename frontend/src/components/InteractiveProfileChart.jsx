@@ -340,6 +340,7 @@ export default function InteractiveProfileChart({
           className={`profile-svg ${addMode ? 'crosshair' : ''}`}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
           onPointerLeave={handlePointerLeave}
           onClick={handleChartClick}
         >

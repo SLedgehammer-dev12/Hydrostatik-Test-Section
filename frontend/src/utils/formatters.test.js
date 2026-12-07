@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatKp, fmtNum, parseKpInput, smysColorForPct } from './formatters.js';
+import { extractApiError, formatKp, fmtNum, parseKpInput, smysColorForPct } from './formatters.js';
 
 test('smysColorForPct maps NGTL 5007 hoop stress bands smoothly', () => {
   const low = smysColorForPct(45);
@@ -15,6 +15,7 @@ test('smysColorForPct maps NGTL 5007 hoop stress bands smoothly', () => {
 
 test('parseKpInput handles K+MMM, decimals, negatives, and raw meters', () => {
   assert.equal(parseKpInput('12+450'), 12450);
+  assert.equal(parseKpInput('1024+500'), 1024500);
   assert.equal(parseKpInput('4+200.5'), 4200.5);
   assert.equal(parseKpInput('4+200,5'), 4200.5);
   assert.equal(parseKpInput('-0+500'), -500);
@@ -36,4 +37,14 @@ test('fmtNum handles valid and null numbers', () => {
   assert.equal(fmtNum(null), '-');
   assert.equal(fmtNum(undefined), '-');
   assert.ok(fmtNum(12.345, 2).includes('12'));
+});
+
+test('extractApiError formats FastAPI 422 array detail cleanly', () => {
+  assert.equal(extractApiError({ detail: 'Hata' }, 'Fallback'), 'Hata');
+  const msg = extractApiError(
+    { detail: [{ loc: ['body', 'policy', 'smys_limit_pct'], msg: 'Input should be <= 100' }] },
+    'Fallback'
+  );
+  assert.ok(msg.includes('policy.smys_limit_pct'));
+  assert.ok(!msg.includes('[object Object]'));
 });

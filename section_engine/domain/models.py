@@ -23,11 +23,15 @@ FeatureType = Literal[
 def format_kp(kp_m: float) -> str:
     """Format distance in meters to standard K+MMM.MM notation."""
     sign = "-" if kp_m < 0 else ""
-    val = abs(float(kp_m))
+    val = round(abs(float(kp_m)), 2)
     km = int(val // 1000.0)
     rem = val - km * 1000.0
     if abs(rem - round(rem)) < 1e-2:
-        return f"{sign}{km}+{int(round(rem)):03d}"
+        rem_int = int(round(rem))
+        if rem_int >= 1000:
+            km += rem_int // 1000
+            rem_int %= 1000
+        return f"{sign}{km}+{rem_int:03d}"
     return f"{sign}{km}+{rem:06.2f}"
 
 
@@ -152,7 +156,26 @@ class PipelineProfile(BaseModel):
     def distinct_wall_thicknesses(self) -> list[float]:
         wts = {round(seg.wall_thickness_mm, 3) for seg in self.wt_segments}
         if not wts:
-            wts = {round(self.default_wall_thickness_mm, 3)}
+            return [round(self.default_wall_thickness_mm, 3)]
+        if self.points and self.max_kp_m > self.min_kp_m + 1e-3:
+            lo, hi = self.min_kp_m, self.max_kp_m
+            intervals = sorted(
+                (max(lo, s.start_kp_m), min(hi, s.end_kp_m))
+                for s in self.wt_segments
+                if s.end_kp_m > lo + 1e-6 and s.start_kp_m < hi - 1e-6
+            )
+            covered = 0.0
+            if intervals:
+                cur_a, cur_b = intervals[0]
+                for a, b in intervals[1:]:
+                    if a <= cur_b + 1e-2:
+                        cur_b = max(cur_b, b)
+                    else:
+                        covered += max(cur_b - cur_a, 0.0)
+                        cur_a, cur_b = a, b
+                covered += max(cur_b - cur_a, 0.0)
+            if covered < (hi - lo) - 1.0:
+                wts.add(round(self.default_wall_thickness_mm, 3))
         return sorted(wts)
 
     @property

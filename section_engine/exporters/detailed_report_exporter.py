@@ -2,13 +2,10 @@ from __future__ import annotations
 
 from datetime import date
 from io import BytesIO
-from pathlib import Path
 
 from pydantic import BaseModel
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A3, A4, landscape
-from reportlab.pdfbase import pdfmetrics
-from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
 
 from section_engine.domain.models import PipelineProfile, SectioningPlanResult, TestSectionResult, format_kp
@@ -43,10 +40,6 @@ class ReportMetadata(BaseModel):
     document_title: str = "HİDROSTATİK TEST VE KURUTMA PROSEDÜRÜ"
     revision: str = "REV: 0"
     report_date: str = ""
-
-
-def _register_fonts() -> tuple[str, str]:
-    return register_unicode_fonts()
 
 
 def _draw_corporate_header(
@@ -256,7 +249,7 @@ def _draw_smys_reference_page(
     cur_page = page_no
     row_y = _start_smys_page(cur_page, False)
 
-    # Collect unique (wt, od, smys, grade) pairs
+    # Collect unique (wt, od, smys, grade) pairs from both profile.wt_segments and evaluated section breakdowns
     seen: dict[tuple[float, float, float], str] = {}
     for seg in profile.wt_segments:
         key = (
@@ -265,6 +258,14 @@ def _draw_smys_reference_page(
             round(seg.smys_mpa or profile.smys_mpa, 1),
         )
         seen.setdefault(key, seg.material_grade or profile.material_grade)
+    for sec in plan.sections:
+        for item in sec.wt_breakdown:
+            key = (
+                round(item.wall_thickness_mm, 3),
+                round(item.od_mm, 2),
+                round(item.smys_mpa, 1),
+            )
+            seen.setdefault(key, item.material_grade or profile.material_grade)
     if not seen:
         seen[(round(profile.default_wall_thickness_mm, 3), round(profile.od_mm, 2), round(profile.smys_mpa, 1))] = profile.material_grade
 
@@ -544,11 +545,25 @@ def _draw_section_calculation_page(
 
     safe_wt = max(sec.limiting_wt_mm, 0.1)
     shoop_min = (sec.p_min_bar * sec.limiting_od_mm) / (2.0 * safe_wt * 10.0)
-    shoop_max = (sec.p_max_bar * sec.limiting_od_mm) / (2.0 * safe_wt * 10.0)
+    if plan.policy.local_smys_check:
+        shoop_max = (sec.smys_utilization_pct / 100.0) * sec.limiting_smys_mpa
+        p_gov_bar = (shoop_max * 2.0 * safe_wt * 10.0) / max(sec.limiting_od_mm, 0.1)
+        wt_label = "Kritik Wt"
+        shoop_max_expr = (
+            f"(Shoop)max,yerel = (P_kritik × D) / (2 × t × 10) = "
+            f"({p_gov_bar:.2f} × {sec.limiting_od_mm:.1f}) / (2 × {sec.limiting_wt_mm:.2f} × 10)"
+        )
+    else:
+        shoop_max = (sec.p_max_bar * sec.limiting_od_mm) / (2.0 * safe_wt * 10.0)
+        wt_label = "En İnce Wt"
+        shoop_max_expr = (
+            f"(Shoop)max = (Pmax × D) / (2 × t × 10) = "
+            f"({sec.p_max_bar:.2f} × {sec.limiting_od_mm:.1f}) / (2 × {sec.limiting_wt_mm:.2f} × 10)"
+        )
     smys_rows = [
-        (f"Limit Boru Kesiti: D = {sec.limiting_od_mm:.1f} mm | Di = {sec.limiting_od_mm - 2 * sec.limiting_wt_mm:.1f} mm | En İnce Wt = {sec.limiting_wt_mm:.2f} mm", f"SMYS = {sec.limiting_smys_mpa:.1f} MPa"),
+        (f"Limit Boru Kesiti: D = {sec.limiting_od_mm:.1f} mm | Di = {sec.limiting_od_mm - 2 * sec.limiting_wt_mm:.1f} mm | {wt_label} = {sec.limiting_wt_mm:.2f} mm", f"SMYS = {sec.limiting_smys_mpa:.1f} MPa"),
         (f"(Shoop)min = (Pmin × D) / (2 × t × 10) = ({sec.p_min_bar:.2f} × {sec.limiting_od_mm:.1f}) / (2 × {sec.limiting_wt_mm:.2f} × 10)", f"= {shoop_min:.2f} MPa"),
-        (f"(Shoop)max = (Pmax × D) / (2 × t × 10) = ({sec.p_max_bar:.2f} × {sec.limiting_od_mm:.1f}) / (2 × {sec.limiting_wt_mm:.2f} × 10)", f"= {shoop_max:.2f} MPa"),
+        (shoop_max_expr, f"= {shoop_max:.2f} MPa"),
         (f"%100 SMYS = {sec.limiting_p_100_smys_bar:.2f} bar | İzin Verilen Üst (%{plan.policy.smys_limit_pct:.1f} - {plan.policy.pressure_margin_bar:.1f} bar) = {sec.allowable_p_max_bar:.2f} bar", f"Kullanım: %{sec.smys_utilization_pct:.1f} SMYS"),
     ]
     for i, (left_t, right_t) in enumerate(smys_rows):
@@ -898,7 +913,7 @@ def export_detailed_report_pdf_bytes(
     meta = metadata or ReportMetadata()
     buf = BytesIO()
     c = canvas.Canvas(buf, pagesize=A4)
-    reg, bold = _register_fonts()
+    reg, bold = register_unicode_fonts()
 
     page_no = 1
     _draw_cover_page(c, profile, plan, meta, page_no, reg, bold)
