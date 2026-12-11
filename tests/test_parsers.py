@@ -1474,6 +1474,103 @@ def test_utility_crossing_classification():
     assert classify_feature_text("YERALTI YABANCI BORU TİPİK GEÇİŞİ") is None
 
 
+def test_excel_hydrotest_profile_regexes_and_helpers():
+    from section_engine.parsers.common import OcrToken, extract_od_mm_from_text, parse_number
+    from section_engine.parsers.scanned_profile_ocr import (
+        _CALLOUT_ELEV_RE,
+        _extract_section_num,
+        is_excel_hydrotest_profile,
+        is_hydrotest_section_profile,
+    )
+
+    assert extract_od_mm_from_text("16'' POZANTI İLÇESİ DGBH YAPIM İŞİ PROJESİ") == pytest.approx(406.4)
+    assert extract_od_mm_from_text('16" POZANTI İLÇESİ DGBH YAPIM İŞİ PROJESİ') == pytest.approx(406.4)
+    assert parse_number("230,31.") == pytest.approx(230.31)
+    assert parse_number("362\u201a39") == pytest.approx(362.39)
+    assert parse_number("17.272,00") == pytest.approx(17272.0)
+
+    for sample in ("Hs =230,31", "HeHmax=42,86", "HsHmin =37,89", "H s : 230,31"):
+        m = _CALLOUT_ELEV_RE.search(sample)
+        assert m is not None, sample
+
+    assert _extract_section_num("5. BÖLÜM") == 5
+    assert _extract_section_num("SECTION 13") == 13
+
+    pozanti_toks = [
+        OcrToken(text='16" POZANTI İLÇESİ DGBH YAPIM İŞİ PROJESİ', confidence=0.95, x0=500, y0=100, x1=1500, y1=140),
+        OcrToken(text="HİDROSTATİK TEST PROFİLİ", confidence=0.95, x0=700, y0=150, x1=1300, y1=180),
+        OcrToken(text="5. BÖLÜM", confidence=0.95, x0=850, y0=190, x1=1050, y1=220),
+        OcrToken(text="35+426", confidence=0.9, x0=200, y0=1100, x1=260, y1=1140),
+        OcrToken(text="35+965", confidence=0.9, x0=300, y0=1100, x1=360, y1=1140),
+        OcrToken(text="36+203", confidence=0.9, x0=400, y0=1100, x1=460, y1=1140),
+        OcrToken(text="49+582", confidence=0.9, x0=1500, y0=1100, x1=1560, y1=1140),
+        OcrToken(text="UZUNLUK : 14156,00 m.", confidence=0.9, x0=200, y0=1300, x1=500, y1=1340),
+        OcrToken(text="Hmax=293,16", confidence=0.9, x0=1200, y0=300, x1=1350, y1=330),
+    ]
+    assert is_excel_hydrotest_profile(pozanti_toks) is True
+    assert is_hydrotest_section_profile(pozanti_toks) is True
+
+    botas_toks = [
+        OcrToken(text="HİDROSTATİK TEST AKTİVİTESİ PROFİLİ", confidence=0.95, x0=400, y0=100, x1=1200, y1=140),
+        OcrToken(text="DWG BORU", confidence=0.9, x0=200, y0=1200, x1=350, y1=1240),
+        OcrToken(text="EM: 31+138.40", confidence=0.9, x0=300, y0=300, x1=450, y1=330),
+        OcrToken(text="YM: 31+100.00", confidence=0.9, x0=300, y0=340, x1=450, y1=370),
+    ]
+    assert is_excel_hydrotest_profile(botas_toks) is False
+    assert is_hydrotest_section_profile(botas_toks) is True
+
+
+def test_real_pozanti_scanned_pdfs_pipe_only_and_cross_validation():
+    pozanti_files = sorted(pathlib.Path("test_sheets").glob("*0001.pdf"))
+    if len(pozanti_files) < 4:
+        pytest.skip("Local Pozantı scanned PDF fixtures not present in test_sheets/")
+
+    from section_engine.domain.models import SectioningPolicy
+    from section_engine.domain.optimizer import evaluate_existing_sections
+    from section_engine.parsers.merger import parse_existing_section_files
+
+    sections, meta, warnings = parse_existing_section_files(
+        [(p, p.name) for p in pozanti_files]
+    )
+    assert len(sections) == 4
+    assert [s.section_no for s in sections] == [1, 2, 5, 6]
+    assert meta["od_mm"] == pytest.approx(406.4)
+    assert meta["default_wall_thickness_mm"] == pytest.approx(5.2)
+
+    expected = {
+        1: [(0, 35.14), (1002, 34.50), (2079, 32.46), (3006, 35.20), (4007, 36.18), (5213, 37.62), (5358, 37.89), (6355, 39.29), (7365, 41.68), (7722, 42.86)],
+        2: [(7722, 42.86), (8570, 45.78), (9499, 49.09), (11598, 57.05), (13509, 66.23), (16597, 84.27), (17407, 94.67), (19705, 98.27), (20980, 72.98), (21514, 93.59), (22158, 100.88), (23058, 87.21), (24039, 105.07), (24490, 96.45), (24994, 130.50)],
+        5: [(35426, 230.31), (35965, 183.18), (36203, 211.53), (36646, 178.38), (38298, 260.26), (38987, 270.50), (40116, 175.01), (42010, 232.70), (42822, 251.83), (43364, 264.17), (45254, 177.15), (47417, 247.52), (49536, 293.16), (49582, 288.86)],
+        6: [(49582, 288.86), (49715, 308.28), (49885, 328.37), (50088, 283.85), (50218, 296.01), (50463, 308.63), (50625, 320.26), (50703, 314.45), (50995, 323.21), (51267, 348.00), (51623, 362.39), (51911, 349.51)],
+    }
+
+    for sec in sections:
+        gt_pts = expected[sec.section_no]
+        assert len(sec.points) == len(gt_pts)
+        for pt, (g_kp, g_el) in zip(sec.points, gt_pts):
+            assert pt.kp_m == pytest.approx(g_kp, abs=0.5)
+            assert pt.pipe_elev_m == pytest.approx(g_el, abs=0.05)
+            assert pt.ground_elev_m == pytest.approx(pt.pipe_elev_m, abs=1e-6)
+
+    joined_warn = "\n".join(warnings)
+    assert "175.01" in joined_warn and "177.15" in joined_warn
+    assert "37.89" in joined_warn and "42.86" in joined_warn
+    assert "10,432" in joined_warn
+
+    pipe_spec = {
+        "project_name": "16'' POZANTI DGBH",
+        "od_mm": 406.4,
+        "default_wall_thickness_mm": 5.2,
+        "smys_mpa": 415.0,
+        "design_pressure_bar": 75.0,
+        "default_location_class": 1,
+    }
+    merged_profile, plan = evaluate_existing_sections(pipe_spec, sections, SectioningPolicy())
+    assert [s.section_no for s in plan.sections] == [1, 2, 5, 6]
+    assert len(merged_profile.points) == 49  # 51 vertices minus 2 shared boundary KPs (7+722, 49+582)
+
+
+
 
 
 

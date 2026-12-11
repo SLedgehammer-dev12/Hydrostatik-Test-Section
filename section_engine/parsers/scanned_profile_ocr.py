@@ -1282,8 +1282,8 @@ def _parse_excel_hydrotest_profile_image(
             z_pipe = box_nums[best_bi][2]
         elif yc is not None:
             # Targeted 3x ROI recovery around (x_px, yc)
-            rx0 = max(int(axis_cx + 0.02 * w), int(round(x_px - 0.46 * median_dx)))
-            rx1 = min(w, int(round(x_px + 0.46 * median_dx)))
+            rx0 = max(int(axis_cx + 0.02 * w), int(round(x_px - 0.68 * median_dx)))
+            rx1 = min(w, int(round(x_px + 0.68 * median_dx)))
             ry0 = max(0, int(round(yc - 0.075 * h)))
             ry1 = min(int(y_plot_bot + 0.01 * h), int(round(yc + 0.075 * h)))
             if rx1 - rx0 >= 24 and ry1 - ry0 >= 20:
