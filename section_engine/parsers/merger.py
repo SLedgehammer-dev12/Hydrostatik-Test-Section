@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 
 from section_engine import progress as _progress
 from section_engine.domain.alignment import populate_3d_alignment
@@ -358,6 +359,7 @@ def parse_existing_section_files(
         material_grade = material_grade or sh.material_grade
         design_p = design_p or sh.design_pressure_bar
         default_cls = default_cls or sh.default_location_class
+        default_wt = default_wt or sh.default_wall_thickness_mm
         if default_wt is None and sh.wt_segments:
             default_wt = sh.wt_segments[0].wall_thickness_mm
 
@@ -372,6 +374,10 @@ def parse_existing_section_files(
         s_kp = pts[0].kp_m
         e_kp = pts[-1].kp_m
         if e_kp <= s_kp:
+            warnings.append(
+                f"{sh.filename}{f' ({sh.section_name})' if sh.section_name else ''}: "
+                "Bitiş KP, Başlangıç KP’den büyük olmadığı için atlandı."
+            )
             continue
         hs = pts[0].effective_elevation_m()
         he = pts[-1].effective_elevation_m()
@@ -382,9 +388,11 @@ def parse_existing_section_files(
         sec_wt = list(sh.wt_segments)
         sec_cls = sh.class_zones[0].location_class if sh.class_zones else None
         sec_name = sh.section_name.strip() if sh.section_name else Path(sh.filename).stem
+        m_sec_no = re.search(r"(?i)(?:\b(\d+)\s*\.\s*B[ÖO]L[ÜU]M\b|\b(?:SECTION|B[ÖO]L[ÜU]M)\s*[-:#]?\s*(\d+)\b)", sec_name)
+        explicit_no = int(m_sec_no.group(1) or m_sec_no.group(2)) if m_sec_no else None
         sections.append(
             ExistingSectionInput(
-                section_no=len(sections) + 1,
+                section_no=explicit_no if (explicit_no and explicit_no > 0) else (len(sections) + 1),
                 name=sec_name,
                 source_file=sh.filename,
                 start_kp_m=round(s_kp, 3),
@@ -407,7 +415,31 @@ def parse_existing_section_files(
         )
 
     sections.sort(key=lambda s: (s.start_kp_m, s.section_no))
-    renumbered = [sec.model_copy(update={"section_no": i + 1}) for i, sec in enumerate(sections)]
+    explicit_nos = [s.section_no for s in sections]
+    preserve_explicit = len(explicit_nos) == len(set(explicit_nos)) and all(n > 0 for n in explicit_nos)
+    renumbered = [
+        sec if preserve_explicit else sec.model_copy(update={"section_no": i + 1})
+        for i, sec in enumerate(sections)
+    ]
+
+    # Cross-section continuity & missing-section gap warnings
+    for idx in range(1, len(renumbered)):
+        prev = renumbered[idx - 1]
+        cur = renumbered[idx]
+        kp_gap = cur.start_kp_m - prev.end_kp_m
+        if abs(kp_gap) <= 50.0:
+            if abs(cur.hs_m - prev.he_m) > 0.15:
+                warnings.append(
+                    f"Süreklilik uyarısı ({prev.name} → {cur.name}): Ortak sınır KP'sinde kot farkı var "
+                    f"({prev.he_m:.2f} m → {cur.hs_m:.2f} m, fark {abs(cur.hs_m - prev.he_m):.2f} m)."
+                )
+        elif kp_gap > 50.0:
+            warnings.append(
+                f"Eksik bölüm uyarısı ({prev.name} → {cur.name}): "
+                f"{format_kp(prev.end_kp_m)} ile {format_kp(cur.start_kp_m)} arasında "
+                f"{kp_gap:,.0f} m boşluk tespit edildi (aradaki test bölümü paftaları eksik olabilir)."
+            )
+
     detected_meta: dict[str, object] = {
         "od_mm": od_mm,
         "smys_mpa": smys_mpa,

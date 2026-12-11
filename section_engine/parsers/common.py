@@ -95,7 +95,7 @@ _OD_CAP_INCH_RE = re.compile(
     r'(?i)(?:d[ıi][şs]\s*[çc]ap|boru\s*[çc]ap[ıi]|[çc]ap|cap|od)\s*[:=]?\s*(\d{1,2})\s*(?:"|”|\'\'|″|inch\b|inç\b)'
 )
 _OD_PIPELINE_INCH_RE = re.compile(
-    r'(?i)(\d{1,2})\s*(?:"|”|\'\'|″|inch\b|inç\b)\s*(?:gas\s+pipeline|pipeline|do[ğg]al\s*gaz|boru\s*hatt[ıi]|dgbh|api\s*5l|api\s*x)'
+    r'(?i)(?<!\d)(\d{1,2})\s*(?:"|”|\'\'|’’|″|′′|inch\b|inç\b)\s*(?:[^\n]{0,60}?\b)?(?:gas\s+pipeline|pipeline|do[ğg]al\s*gaz|boru\s*hatt[ıi]|dgbh|api\s*5l|api\s*x)'
 )
 
 
@@ -227,8 +227,9 @@ def parse_number(raw: str) -> float | None:
     """Parse Turkish or English formatted number cleanly."""
     if not raw:
         return None
-    s = raw.strip().replace("\u00a0", "").replace(" ", "")
+    s = raw.strip().replace("\u00a0", "").replace(" ", "").replace("\u201a", ",").replace("\u00b8", ",")
     s = re.sub(r"[^0-9.,+\-]", "", s)
+    s = s.rstrip(".,")
     if not s or s in {"-", "+", ".", ","}:
         return None
     if "." in s and "," in s:
@@ -872,6 +873,7 @@ class ParsedSheet(BaseModel):
     water_sources: list[WaterSourcePoint] = Field(default_factory=list)
     horizontal_curves: list[HorizontalCurve] = Field(default_factory=list)
     od_mm: float | None = None
+    default_wall_thickness_mm: float | None = None
     smys_mpa: float | None = None
     material_grade: str | None = None
     design_pressure_bar: float | None = None

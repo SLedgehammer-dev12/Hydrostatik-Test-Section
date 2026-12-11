@@ -662,8 +662,11 @@ def _extract_tabular_lines(text: str, filename: str) -> list[ElevationPoint]:
         kp = parse_kp_to_m(line)
         if kp is None:
             continue
-        # Remove the KP token and parse elevation candidate
-        cleaned = re.sub(r"-?\d{1,3}\s*\+\s*\d{1,3}(?:[.,]\d+)?", " ", line, count=1)
+        up_line = line.upper()
+        if any(k in up_line for k in ("UZUNLUK", "BÖLÜM", "BOLUM", "NOT:", "ET KALIN")):
+            continue
+        # Remove ALL KP tokens so KP-range lines like '35+426 - 49+582' never emit bogus elevations
+        cleaned = re.sub(r"-?\d{1,3}\s*\+\s*\d{1,3}(?:[.,]\d+)?", " ", line)
         nums = [parse_number(tok) for tok in re.findall(r"-?\d{1,4}(?:[.,]\d{1,3})?", cleaned)]
         nums = [n for n in nums if n is not None and -100.0 <= n <= 3500.0]
         if nums:
@@ -932,6 +935,12 @@ def parse_pdf_file(file_path: str | Path, original_name: str | None = None) -> P
     has_vector_pts = False
     has_ocr_pts = False
     has_hydrotest_scanned_pages = False
+    detected_section_names: list[str] = []
+    fallback_od_mm: float | None = None
+    fallback_default_wt: float | None = None
+    fallback_smys_mpa: float | None = None
+    fallback_grade: str | None = None
+    fallback_design_p: float | None = None
     max_pages = 500
 
     with fitz.open(str(path)) as doc:
@@ -1068,27 +1077,42 @@ def parse_pdf_file(file_path: str | Path, original_name: str | None = None) -> P
                 else:
                     rect = page.rect
                     handled_scanned_special = False
+                    rot_deg = 0
+                    oriented_img: Image.Image | None = None
                     if run_offline_ocr_tokens is _DEFAULT_OCR_TOKENS_FN:
                         # Orientation-aware preflight when portrait scan or fast meta render detects rotated/graphical sheet
-                        preflight_dpi = 160 if rect.height > rect.width else 120
+                        preflight_dpi = 200 if rect.height > rect.width else 140
                         est_pf_px = max(1.0, (rect.width * preflight_dpi / 72.0) * (rect.height * preflight_dpi / 72.0))
                         pf_dpi = preflight_dpi if est_pf_px <= 24_000_000 else max(90, int(preflight_dpi * math.sqrt(24_000_000.0 / est_pf_px)))
                         pf_pix = page.get_pixmap(dpi=pf_dpi, alpha=False)
                         with Image.open(io.BytesIO(pf_pix.tobytes("png"))) as raw_pf:
-                            pf_img = ImageOps.autocontrast(raw_pf.convert("RGB"), cutoff=1)
+                            raw_rgb = raw_pf.convert("RGB")
+                            pf_img = ImageOps.autocontrast(raw_rgb, cutoff=1)
                         oriented_img, rot_deg, pf_tokens, _pf_eng, pf_warn = auto_orient_scanned_page(pf_img)
+                        raw_oriented_img = raw_rgb if rot_deg == 0 else raw_rgb.rotate(rot_deg, expand=True)
                         _progress.report_engine(_pf_eng)
                         if rot_deg:
                             _progress.report_orientation(rot_deg)
                         if is_hydrotest_section_profile(pf_tokens):
                             sub_sheet = parse_hydrotest_section_profile_image(
-                                oriented_img, filename, page_idx=page_idx, initial_tokens=pf_tokens
+                                oriented_img,
+                                filename,
+                                page_idx=page_idx,
+                                initial_tokens=pf_tokens,
+                                raw_rgb_img=raw_oriented_img,
                             )
                             points.extend(sub_sheet.points)
                             direct_wt_segs.extend(sub_sheet.wt_segments)
                             direct_features.extend(sub_sheet.features)
                             direct_waters.extend(sub_sheet.water_sources)
                             warnings.extend(sub_sheet.warnings)
+                            if sub_sheet.section_name:
+                                detected_section_names.append(sub_sheet.section_name)
+                            fallback_od_mm = fallback_od_mm or sub_sheet.od_mm
+                            fallback_default_wt = fallback_default_wt or sub_sheet.default_wall_thickness_mm
+                            fallback_smys_mpa = fallback_smys_mpa or sub_sheet.smys_mpa
+                            fallback_grade = fallback_grade or sub_sheet.material_grade
+                            fallback_design_p = fallback_design_p or sub_sheet.design_pressure_bar
                             if pf_tokens:
                                 pf_txt = tokens_to_lines(pf_tokens)
                                 all_text_parts.append(pf_txt)
@@ -1136,7 +1160,14 @@ def parse_pdf_file(file_path: str | Path, original_name: str | None = None) -> P
                             est_px = max(1.0, (rect.width * 220.0 / 72.0) * (rect.height * 220.0 / 72.0))
                             render_dpi = 220 if est_px <= 36_000_000 else max(110, int(220.0 * math.sqrt(36_000_000.0 / est_px)))
                             pix = page.get_pixmap(dpi=render_dpi)
-                            ocr_tokens, _eng, ocr_warn = run_offline_ocr_tokens(pix.tobytes("png"))
+                            raw_bytes = pix.tobytes("png")
+                            if rot_deg != 0:
+                                with Image.open(io.BytesIO(raw_bytes)) as _raw_img:
+                                    _rot_hi = _raw_img.convert("RGB").rotate(rot_deg, expand=True)
+                                buf = io.BytesIO()
+                                _rot_hi.save(buf, format="PNG")
+                                raw_bytes = buf.getvalue()
+                            ocr_tokens, _eng, ocr_warn = run_offline_ocr_tokens(raw_bytes)
                             if ocr_tokens:
                                 grouped_lines = tokens_to_lines(ocr_tokens)
                                 all_text_parts.append(grouped_lines)
@@ -1187,6 +1218,16 @@ def parse_pdf_file(file_path: str | Path, original_name: str | None = None) -> P
     od_mm, smys_mpa, grade, design_p, wt_segs, cls_zones, feats, waters, meta_warns = _extract_metadata_from_text(
         combined_text, min_kp, max_kp, feature_text=combined_feature_text
     )
+    od_mm = od_mm or fallback_od_mm
+    smys_mpa = smys_mpa or fallback_smys_mpa
+    grade = grade or fallback_grade
+    design_p = design_p or fallback_design_p
+    text_wt_vals = [
+        parse_number(m.group(1))
+        for m in LABELED_WT_PATTERN.finditer(combined_text)
+    ]
+    text_wt_vals = [w for w in text_wt_vals if w is not None and 2.0 <= w <= 60.0]
+    default_wt_mm = fallback_default_wt or (text_wt_vals[0] if len(set(round(w, 2) for w in text_wt_vals)) == 1 else None)
     if direct_wt_segs:
         # Sort and merge touching identical WT segments across sequential pages
         merged_wt: list[WallThicknessSegment] = []
@@ -1256,6 +1297,7 @@ def parse_pdf_file(file_path: str | Path, original_name: str | None = None) -> P
         filename=filename,
         file_type="pdf",
         parser_mode=parser_mode,
+        section_name=detected_section_names[0] if len(detected_section_names) == 1 else "",
         points=sorted(points, key=lambda p: p.kp_m),
         wt_segments=wt_segs,
         class_zones=cls_zones,
@@ -1263,6 +1305,7 @@ def parse_pdf_file(file_path: str | Path, original_name: str | None = None) -> P
         water_sources=waters,
         horizontal_curves=curves,
         od_mm=od_mm,
+        default_wall_thickness_mm=default_wt_mm or (wt_segs[0].wall_thickness_mm if wt_segs else None),
         smys_mpa=smys_mpa,
         material_grade=grade,
         design_pressure_bar=design_p,
@@ -1301,13 +1344,15 @@ def parse_pdf_to_section_sheets(
                 return [parse_pdf_file(path, original_name=original_name)]
 
             rect = page.rect
-            preflight_dpi = 160 if rect.height > rect.width else 120
+            preflight_dpi = 200 if rect.height > rect.width else 140
             est_pf_px = max(1.0, (rect.width * preflight_dpi / 72.0) * (rect.height * preflight_dpi / 72.0))
             pf_dpi = preflight_dpi if est_pf_px <= 24_000_000 else max(90, int(preflight_dpi * math.sqrt(24_000_000.0 / est_pf_px)))
             pf_pix = page.get_pixmap(dpi=pf_dpi, alpha=False)
             with Image.open(io.BytesIO(pf_pix.tobytes("png"))) as raw_pf:
-                pf_img = ImageOps.autocontrast(raw_pf.convert("RGB"), cutoff=1)
+                raw_rgb = raw_pf.convert("RGB")
+                pf_img = ImageOps.autocontrast(raw_rgb, cutoff=1)
             oriented_img, _rot_deg, pf_tokens, _pf_eng, _pf_warn = auto_orient_scanned_page(pf_img)
+            raw_oriented_img = raw_rgb if _rot_deg == 0 else raw_rgb.rotate(_rot_deg, expand=True)
             _progress.report_engine(_pf_eng)
             if _rot_deg:
                 _progress.report_orientation(_rot_deg)
@@ -1315,7 +1360,11 @@ def parse_pdf_to_section_sheets(
                 return [parse_pdf_file(path, original_name=original_name)]
 
             sub = parse_hydrotest_section_profile_image(
-                oriented_img, filename, page_idx=page_idx, initial_tokens=pf_tokens
+                oriented_img,
+                filename,
+                page_idx=page_idx,
+                initial_tokens=pf_tokens,
+                raw_rgb_img=raw_oriented_img,
             )
             sub = sub.model_copy(
                 update={

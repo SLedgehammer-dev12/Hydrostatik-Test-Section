@@ -6,7 +6,7 @@ import re
 from typing import Sequence
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageEnhance, ImageOps
 
 from section_engine.domain.models import (
     ElevationPoint,
@@ -17,6 +17,7 @@ from section_engine.domain.models import (
 
 from .common import (
     KP_PATTERN,
+    LABELED_WT_PATTERN,
     OcrToken,
     ParsedSheet,
     classify_feature_text,
@@ -50,20 +51,42 @@ _DOMAIN_KEYWORDS = (
 )
 
 _CALLOUT_ELEV_RE = re.compile(
-    r"(?i)\b(H(?:s|e|max|min)(?:\s*/\s*H(?:s|e|max|min))?)\s*[:;.]?\s*([0-9][0-9., ]{2,11})"
+    r"(?i)\b(H\s*(?:max|min|s|e)(?:\s*[/&]?\s*H\s*(?:max|min|s|e))?)\s*[:;=.]?\s*([0-9][0-9., ]{1,11})"
 )
 _CALLOUT_LABEL_ONLY_RE = re.compile(
-    r"(?i)\b(H(?:s|e|max|min)(?:\s*/\s*H(?:s|e|max|min))?)\b"
+    r"(?i)\b(H\s*(?:max|min|s|e)(?:\s*[/&]?\s*H\s*(?:max|min|s|e))?)\b"
 )
 _EM_KP_RE = re.compile(r"(?i)\bEM\s*[:;.]?\s*(-?\d{1,3}\s*[+/I|]\s*\d{1,3}(?:[.,]\d+)?)")
 _YM_KP_RE = re.compile(r"(?i)\bYM\s*[:;.]?\s*(-?\d{1,3}\s*[+/I|]\s*\d{1,3}(?:[.,]\d+)?)")
 _TITLE_EM_RANGE_RE = re.compile(
     r"(?i)EM\s*[:;.]?\s*(-?\d{1,3}\s*\+\s*\d{1,3}[.,]\d+)\s*[&\-–]\s*EM\s*[:;.]?\s*(-?\d{1,3}\s*\+\s*\d{1,3}[.,]\d+)"
 )
-_SECTION_NUM_RE = re.compile(r"(?i)\bSECTION\s*[-:#]?\s*(\d+)\b")
+_SECTION_NUM_RE = re.compile(
+    r"(?i)(?:\bSECTION\s*[-:#]?\s*(\d+)\b|\b(\d+)\s*\.\s*B[ÖO]L[ÜU]M\b|\bB[ÖO]L[ÜU]M\s*[-:#]?\s*(\d+)\b)"
+)
 _WT_MM_RE = re.compile(r"(?i)(\d{1,2}\s*[.,]\s*\d{1,2})\s*mm\b")
 _LEN_M_RE = re.compile(r"(?i)(\d{1,4}\s*[.,]\s*\d{1,2})\s*m\b")
 _LEN_SPACE_M_RE = re.compile(r"(?i)\b(\d{1,4})\s+(\d{2})\s*m\b")
+_UZUNLUK_RE = re.compile(
+    r"(?i)\bUZUNLUK\s*[:;=]?\s*([0-9]{1,3}(?:\.[0-9]{3})*,[0-9]{1,2}|[0-9]{1,6}[.,][0-9]{1,2}|[0-9]{1,6})\s*m\.?"
+)
+
+_OCR_LOOKALIKE_TRANS = str.maketrans(
+    {
+        "\u201a": ",",  # ‚ low-9 single comma
+        "\u00b8": ",",
+        "Н": "H",
+        "е": "e",
+        "О": "O",
+        "о": "o",
+        "Р": "P",
+        "С": "C",
+        "Т": "T",
+        "М": "M",
+        "А": "A",
+        "ł": "H",
+    }
+)
 
 _STAMP_NOISE_RE = re.compile(
     r"(?i)(?:H[İI]ZAN|DO[ĞG]AL\s*GAZ|YAPIM\s*[İI][ŞS][İI]|H[İI]DROSTAT[İI]K|AKT[İI]V[İI]TES[İI]"
@@ -101,10 +124,37 @@ def _ascii_upper(text: str) -> str:
     )
 
 
+def _norm_ocr_text(text: str) -> str:
+    return text.translate(_OCR_LOOKALIKE_TRANS)
+
+
+def _strip_box_noise(text: str) -> str:
+    return text.strip().strip("|[](){}<>«»\"' ")
+
+
+def _extract_section_num(text: str) -> int | None:
+    m = _SECTION_NUM_RE.search(text)
+    if not m:
+        return None
+    for grp in m.groups():
+        if grp:
+            try:
+                return int(grp)
+            except ValueError:
+                pass
+    return None
+
+
 def _clean_kp_token(raw: str) -> float | None:
-    cleaned = re.sub(r"\s+", "", raw)
+    cleaned = re.sub(r"\s+", "", _norm_ocr_text(raw))
     cleaned = cleaned.replace("/+", "+").replace("+/", "+").replace("|+", "+").replace("+|", "+")
     cleaned = cleaned.replace("/", "+") if "+" not in cleaned else cleaned
+    # Fix OCR O/I/l confusions around '+' in KP tokens like '42+O10' -> '42+010'
+    if "+" in cleaned:
+        km_p, m_p = cleaned.split("+", 1)
+        km_p = km_p.replace("O", "0").replace("o", "0").replace("D", "0").replace("I", "1").replace("l", "1")
+        m_p = m_p.replace("O", "0").replace("o", "0").replace("D", "0").replace("I", "1").replace("l", "1")
+        cleaned = f"{km_p}+{m_p}"
     return parse_kp_to_m(cleaned)
 
 
@@ -114,8 +164,11 @@ def _score_orientation(tokens: Sequence[OcrToken], width: int, height: int) -> f
     score = 0.0
     top_hits = 0
     bottom_hits = 0
+    kp_horiz_hits = 0
+    left_ticks: list[tuple[float, float]] = []
+    right_ticks: list[tuple[float, float]] = []
     for tok in tokens:
-        txt = tok.text.strip()
+        txt = _norm_ocr_text(tok.text.strip())
         if len(txt) < 2:
             continue
         bw = max(1.0, tok.x1 - tok.x0)
@@ -126,22 +179,56 @@ def _score_orientation(tokens: Sequence[OcrToken], width: int, height: int) -> f
             score += 1.0
         else:
             score += 0.25
-        if any(kw in up for kw in _DOMAIN_KEYWORDS):
+        if any(kw in up for kw in _DOMAIN_KEYWORDS) or "BOLUM" in up or "UZUNLUK" in up or "YUKSEKLIK" in up:
             score += 3.5 if horiz else 0.5
         if KP_PATTERN.search(txt) or _WT_MM_RE.search(txt):
-            score += 2.0 if horiz else 0.3
-        # Positional upright checks
-        if any(k in up for k in ("SECTION", "HIDROSTATIK", "HMAX", "HS:")):
-            if tok.cy < 0.55 * height:
+            if horiz:
+                if KP_PATTERN.search(txt):
+                    if kp_horiz_hits < 4:
+                        score += 2.0
+                    kp_horiz_hits += 1
+                else:
+                    score += 2.0
+            else:
+                score += 0.3
+
+        # Positional upright checks (top title vs bottom footer/table)
+        is_top_kw = any(k in up for k in ("SECTION", "HIDROSTATIK TEST PROFILI", "HIDROSTATIK TEST AKTIVITESI", "BOLUM", "PROJESI", "HMAX", "HS:"))
+        if is_top_kw:
+            if tok.cy < 0.35 * height:
                 top_hits += 1
-            else:
+            elif tok.cy > 0.65 * height and "HMAX" not in up:
                 top_hits -= 1
-        if any(k in up for k in ("DWG BORU", "BOTAS", "SETYOL", "YATAY", "EGIK", "ARAZI", "ZEMIN")):
-            if tok.cy > 0.55 * height:
+        is_bot_kw = any(k in up for k in ("DWG BORU", "BOTAS", "SETYOL", "YATAY", "EGIK", "ARAZI", "ZEMIN", "UZUNLUK", "ET KALIN", "HESAPLAMALARI"))
+        if is_bot_kw:
+            if tok.cy > 0.60 * height:
                 bottom_hits += 1
-            else:
+            elif tok.cy < 0.35 * height:
                 bottom_hits -= 1
-    score += 4.0 * max(-2, min(4, top_hits + bottom_hits))
+
+        # Collect candidate Y-axis tick values for upright monotonicity check
+        if horiz and 0.15 * height <= tok.cy <= 0.78 * height:
+            val = parse_number(_strip_box_noise(txt))
+            if val is not None and re.fullmatch(r"\d+[.,]\d{2}", _strip_box_noise(txt)):
+                if tok.cx < 0.22 * width:
+                    left_ticks.append((tok.cy, val))
+                elif tok.cx > 0.78 * width:
+                    right_ticks.append((tok.cy, val))
+
+    score += 4.0 * max(-3, min(5, top_hits + bottom_hits))
+
+    # Y-axis monotonicity check: upright sheet has left-side ticks decreasing downward
+    if len(left_ticks) >= 3:
+        left_ticks.sort(key=lambda p: p[0])
+        if left_ticks[0][1] > left_ticks[-1][1] + 1.0:
+            score += 6.0
+        elif left_ticks[0][1] < left_ticks[-1][1] - 1.0:
+            score -= 6.0
+    if len(right_ticks) >= 3:
+        right_ticks.sort(key=lambda p: p[0])
+        if right_ticks[0][1] < right_ticks[-1][1] - 1.0:
+            # Right-side ticks increasing downward indicates 180° flip
+            score -= 6.0
     return score
 
 
@@ -213,11 +300,35 @@ def auto_orient_scanned_page(
     return (best_img, best_deg, best_toks, best_eng, best_warn)
 
 
-def is_hydrotest_section_profile(tokens: Sequence[OcrToken]) -> bool:
-    """Return True when OCR tokens match a graphical Hydrostatic Test Activity Section Profile sheet."""
+def is_excel_hydrotest_profile(tokens: Sequence[OcrToken]) -> bool:
+    """Return True when OCR tokens match an Excel-chart Hydrostatic Test Profile sheet (e.g. 'N. BÖLÜM')."""
     if not tokens:
         return False
-    joined = "\n".join(t.text for t in tokens)
+    joined = _norm_ocr_text("\n".join(t.text for t in tokens))
+    up = _ascii_upper(joined)
+    if re.search(r"HIDROSTATIK\s+TEST\s+AKTIVITESI\s+PROFILI", up) and "DWG BORU" in up:
+        return False
+    has_title = bool(
+        re.search(r"HIDROSTATIK\s+TEST\s+PROFILI", up)
+        or (re.search(r"\b\d+\s*\.\s*BOLUM\b", up) and ("HIDROSTATIK" in up or "UZUNLUK" in up))
+    )
+    if not has_title:
+        return False
+    kp_hits = sum(1 for t in tokens if KP_PATTERN.search(_norm_ocr_text(t.text)))
+    has_uzunluk = "UZUNLUK" in up
+    has_callout = bool(_CALLOUT_ELEV_RE.search(joined))
+    has_h_table = bool(re.search(r"(?i)\bH\s*(?:s|e|max|min)\b", joined))
+    signals = int(kp_hits >= 4) + int(has_uzunluk) + int(has_callout or has_h_table)
+    return signals >= 2
+
+
+def is_hydrotest_section_profile(tokens: Sequence[OcrToken]) -> bool:
+    """Return True when OCR tokens match a graphical Hydrostatic Test Profile sheet (BOTAŞ hatched or Excel chart)."""
+    if not tokens:
+        return False
+    if is_excel_hydrotest_profile(tokens):
+        return True
+    joined = _norm_ocr_text("\n".join(t.text for t in tokens))
     up = _ascii_upper(joined)
     has_banner = bool(
         re.search(r"HIDROSTATIK\s+TEST\s+AKTIVITESI\s+PROFILI", up)
@@ -247,9 +358,12 @@ def _extract_title_em_range(tokens: Sequence[OcrToken], w: int, h: int) -> tuple
     sec_name: str | None = None
 
     for t in tokens:
-        txt = t.text.strip()
-        if not sec_name and (m_sec := _SECTION_NUM_RE.search(txt)):
-            sec_name = f"Section {m_sec.group(1)}"
+        txt = _norm_ocr_text(t.text.strip())
+        if not sec_name:
+            if m_sec := _SECTION_NUM_RE.search(txt):
+                sec_num = _extract_section_num(txt)
+                if sec_num is not None:
+                    sec_name = f"{sec_num}. BÖLÜM" if "BOLUM" in _ascii_upper(txt) else f"Section {sec_num}"
         if t.cy >= 0.78 * h and (m_rng := _TITLE_EM_RANGE_RE.search(txt)):
             k0 = parse_kp_to_m(m_rng.group(1))
             k1 = parse_kp_to_m(m_rng.group(2))
@@ -722,18 +836,306 @@ def _trace_profile_curve_y(
     return smoothed
 
 
-def parse_hydrotest_section_profile_image(
+def _extract_uniform_wt_from_text(text_dump: str) -> float | None:
+    wt_matches: list[float] = []
+    for raw_wt in LABELED_WT_PATTERN.findall(text_dump):
+        val = parse_number(raw_wt)
+        if val is not None and 2.5 <= val <= 45.0:
+            wt_matches.append(round(val, 3))
+    unique_wts = sorted(set(wt_matches))
+    return unique_wts[0] if len(unique_wts) == 1 else None
+
+
+def _calibrate_excel_y_axis(
+    tokens: Sequence[OcrToken], w: int, h: int
+) -> tuple[float, float, float, float, float, float] | None:
+    """
+    Calibrate z(y) = slope * y + intercept from left-aligned Y-axis numeric ticks.
+    Returns (slope, intercept, axis_cx, y_plot_top, y_plot_bot, z_span) or None.
+    """
+    cands: list[tuple[float, float, float]] = []
+    for tok in tokens:
+        if not (0.04 * w <= tok.cx <= 0.22 * w and 0.16 * h <= tok.cy <= 0.75 * h):
+            continue
+        raw = _strip_box_noise(_norm_ocr_text(tok.text))
+        if not re.fullmatch(r"-?\d+[.,]\d{2}", raw):
+            continue
+        val = parse_number(raw)
+        if val is not None and -200.0 <= val <= 5000.0:
+            cands.append((tok.cx, tok.cy, float(val)))
+
+    if len(cands) < 3:
+        return None
+
+    # Find dominant X column for Y-axis tick labels
+    best_cluster: list[tuple[float, float, float]] = []
+    for cx0, _, _ in cands:
+        cl = [c for c in cands if abs(c[0] - cx0) <= 0.025 * w]
+        if len(cl) > len(best_cluster):
+            best_cluster = cl
+    if len(best_cluster) < 3:
+        return None
+
+    # Keep unique Y positions sorted top-to-bottom and verify monotonic decrease
+    best_cluster.sort(key=lambda c: c[1])
+    dedup: list[tuple[float, float, float]] = []
+    for item in best_cluster:
+        if dedup and abs(item[1] - dedup[-1][1]) <= 0.012 * h:
+            continue
+        dedup.append(item)
+    if len(dedup) < 3:
+        return None
+
+    # Filter out any single stray token breaking downward monotonicity
+    mono: list[tuple[float, float, float]] = [dedup[0]]
+    for item in dedup[1:]:
+        if item[2] < mono[-1][2] - 0.1:
+            mono.append(item)
+    if len(mono) < 3:
+        return None
+
+    ys = np.asarray([m[1] for m in mono], dtype=float)
+    zs = np.asarray([m[2] for m in mono], dtype=float)
+    slope, intercept = np.polyfit(ys, zs, 1)
+    if not (-5.0 <= float(slope) <= -0.002):
+        return None
+    pred = slope * ys + intercept
+    ss_res = float(np.sum((zs - pred) ** 2))
+    ss_tot = float(np.sum((zs - np.mean(zs)) ** 2))
+    r2 = 1.0 - ss_res / max(ss_tot, 1e-9)
+    if r2 < 0.99 or float(np.max(np.abs(zs - pred))) > max(1.5, 0.02 * float(np.ptp(zs))):
+        return None
+
+    axis_cx = float(np.median([m[0] for m in mono]))
+    y_plot_top = float(mono[0][1])
+    y_plot_bot = float(mono[-1][1])
+    z_span = max(1.0, float(mono[0][2] - mono[-1][2]))
+    return (float(slope), float(intercept), axis_cx, y_plot_top, y_plot_bot, z_span)
+
+
+def _extract_excel_x_axis_kps(
+    pil_img: Image.Image,
+    upright_tokens: Sequence[OcrToken],
+    axis_cx: float,
+    y_plot_bot: float,
+) -> list[tuple[float, float]]:
+    """
+    Extract ordered (x_px, kp_m) pairs along the categorical Excel X-axis using both
+    upright tokens and a 3x upscaled 270°-CCW (90°-CW) rotated crop of the X-axis strip.
+    """
+    w, h = pil_img.size
+    y_lo = max(0, int(y_plot_bot - 0.015 * h))
+    y_hi = min(h, int(y_plot_bot + 0.090 * h))
+    x_lo = max(0, int(axis_cx + 0.01 * w))
+    x_hi = min(w, int(0.95 * w))
+
+    # Candidate tuple: (x_px, kp_m, is_full_3digit, from_rotated_pass, confidence)
+    raw_cands: list[tuple[float, float, bool, bool, float]] = []
+
+    def _add_kp_text(raw_text: str, cx_px: float, from_rot: bool, conf: float) -> None:
+        norm = _norm_ocr_text(raw_text)
+        matches = list(KP_PATTERN.finditer(norm))
+        if not matches:
+            return
+        if len(matches) == 1:
+            m = matches[0]
+            kp = _clean_kp_token(m.group(0))
+            if kp is not None:
+                after_plus = m.group(2).split(".")[0].split(",")[0]
+                is_full = len(after_plus) >= 3
+                raw_cands.append((cx_px, kp, is_full, from_rot, conf))
+
+    # Pass 1: Upright OCR tokens in X-axis strip
+    for tok in upright_tokens:
+        if x_lo <= tok.cx <= x_hi and y_lo <= tok.cy <= y_hi:
+            _add_kp_text(tok.text, tok.cx, False, tok.confidence)
+
+    # Pass 2: High-res 3x crop rotated 270° CCW (90° CW) so vertical Excel ticks read left-to-right
+    if x_hi - x_lo > 40 and y_hi - y_lo > 20:
+        crop = pil_img.crop((x_lo, y_lo, x_hi, y_hi))
+        scale = 3.0
+        up_crop = crop.resize(
+            (max(1, int(crop.size[0] * scale)), max(1, int(crop.size[1] * scale))),
+            Image.Resampling.LANCZOS,
+        )
+        rot_crop = up_crop.rotate(270, expand=True)
+        rot_toks, _, _ = ocr_pil_image(rot_crop)
+        for tok in rot_toks:
+            # In rotate(270) of (W_up, H_up), original X maps to tok.cy
+            orig_cx = x_lo + tok.cy / scale
+            _add_kp_text(tok.text, orig_cx, True, tok.confidence)
+
+    if not raw_cands:
+        return []
+
+    # Cluster candidates by X position
+    raw_cands.sort(key=lambda c: c[0])
+    clusters: list[list[tuple[float, float, bool, bool, float]]] = []
+    tol_x = max(14.0, 0.018 * w)
+    for c in raw_cands:
+        if clusters and abs(c[0] - (sum(it[0] for it in clusters[-1]) / len(clusters[-1]))) <= tol_x:
+            clusters[-1].append(c)
+        else:
+            clusters.append([c])
+
+    # Resolve each X-cluster; detect disagreements between upright and 3x rotated pass
+    resolved_clusters: list[list[tuple[float, float, bool, bool, float]]] = []
+    for cl in clusters:
+        full_only = [c for c in cl if c[2]]
+        pool = full_only if full_only else cl
+        # Group by rounded KP value inside this cluster
+        by_kp: dict[float, list[tuple[float, float, bool, bool, float]]] = {}
+        for item in pool:
+            k_key = round(item[1], 1)
+            by_kp.setdefault(k_key, []).append(item)
+        opts: list[tuple[float, float, bool, bool, float]] = []
+        for k_val, grp in by_kp.items():
+            avg_x = sum(g[0] for g in grp) / len(grp)
+            has_rot = any(g[3] for g in grp)
+            has_up = any(not g[3] for g in grp)
+            max_conf = max(g[4] for g in grp)
+            # Score: agreement > rotated 3x pass > upright pass
+            priority = (2.0 if (has_rot and has_up) else 0.0) + (1.0 if has_rot else 0.0) + max_conf
+            opts.append((avg_x, k_val, True, has_rot, priority))
+        opts.sort(key=lambda o: -o[4])
+        resolved_clusters.append(opts)
+
+    # Pick strictly increasing monotonic KP sequence across clusters (resolves single-digit OCR glitches like 38+987 vs 39+987)
+    chosen: list[tuple[float, float]] = []
+    for idx, opts in enumerate(resolved_clusters):
+        prev_kp = chosen[-1][1] if chosen else -1e12
+        # Look ahead at next cluster's top option to keep bracket valid
+        next_kp = 1e12
+        for j in range(idx + 1, len(resolved_clusters)):
+            nxt_top = resolved_clusters[j][0][1]
+            if nxt_top > prev_kp:
+                next_kp = nxt_top
+                break
+        valid = [o for o in opts if prev_kp < o[1] < next_kp]
+        if valid:
+            chosen.append((valid[0][0], valid[0][1]))
+        else:
+            valid_gt = [o for o in opts if o[1] > prev_kp]
+            if valid_gt:
+                chosen.append((valid_gt[0][0], valid_gt[0][1]))
+
+    return chosen
+
+
+def _parse_excel_summary_table(
+    tokens: Sequence[OcrToken],
+    w: int,
+    h: int,
+    y_plot_bot: float,
+) -> dict[str, float]:
+    """Parse bottom-left summary table (Hs, Hmax, Hmin, He, UZUNLUK) by grouping horizontal rows."""
+    table_toks = [
+        t
+        for t in tokens
+        if t.cy >= max(y_plot_bot + 0.02 * h, 0.68 * h) and t.cx <= 0.42 * w
+    ]
+    if not table_toks:
+        return {}
+
+    table_toks.sort(key=lambda t: (t.cy, t.cx))
+    rows: list[list[OcrToken]] = []
+    for tok in table_toks:
+        if rows and abs(tok.cy - (sum(r.cy for r in rows[-1]) / len(rows[-1]))) <= 0.015 * h:
+            rows[-1].append(tok)
+        else:
+            rows.append([tok])
+
+    out: dict[str, float] = {}
+    parsed_rows: list[tuple[str, float | None, float]] = []
+    for row in rows:
+        row.sort(key=lambda t: t.cx)
+        row_text = _norm_ocr_text(" ".join(t.text.strip() for t in row))
+        up = _ascii_upper(row_text)
+
+        # Extract numeric value from main value column (ignore far-right floating ΔH like 116,01 at cx > 0.31*w)
+        val_toks = [t for t in row if t.cx <= 0.31 * w]
+        val_num: float | None = None
+        if m_u := _UZUNLUK_RE.search(row_text):
+            val_num = parse_number(m_u.group(1))
+        if val_num is None:
+            for t in val_toks:
+                cand = _strip_box_noise(_norm_ocr_text(t.text))
+                if re.fullmatch(r"-?(?:\d{1,3}(?:\.\d{3})*|\d+)[.,]\d{1,2}", cand):
+                    v = parse_number(cand)
+                    if v is not None:
+                        val_num = v
+                        break
+
+        row_cy = sum(t.cy for t in row) / len(row)
+        label_key = ""
+        if "UZUNLUK" in up:
+            label_key = "UZUNLUK"
+        elif re.search(r"\bH\s*MAX\b", up):
+            label_key = "HMAX"
+        elif re.search(r"\bH\s*MIN\b", up):
+            label_key = "HMIN"
+        elif re.search(r"\bH\s*S\b", up):
+            label_key = "HS"
+        elif re.search(r"\bH\s*E\b", up):
+            label_key = "HE"
+
+        if label_key and val_num is not None:
+            out[label_key] = round(val_num, 3)
+        parsed_rows.append((label_key, val_num, row_cy))
+
+    # If OCR dropped the 'H e' label, infer it from the unlabeled row between HMIN and UZUNLUK
+    if "HE" not in out:
+        hmin_y = next((cy for lbl, _, cy in parsed_rows if lbl == "HMIN"), None)
+        uz_y = next((cy for lbl, _, cy in parsed_rows if lbl == "UZUNLUK"), None)
+        for lbl, val_num, cy in parsed_rows:
+            if not lbl and val_num is not None:
+                if (hmin_y is None or cy > hmin_y + 0.008 * h) and (uz_y is None or cy < uz_y - 0.008 * h):
+                    out["HE"] = round(val_num, 3)
+                    break
+
+    return out
+
+
+def _extract_excel_callouts(tokens: Sequence[OcrToken], w: int, h: int, y_plot_bot: float) -> dict[str, float]:
+    """Extract callout box values (Hs, Hmax, Hmin, He, HeHmax, HsHmin) inside the chart."""
+    callouts: dict[str, float] = {}
+    for tok in tokens:
+        if not (0.16 * h <= tok.cy <= y_plot_bot + 0.01 * h and 0.12 * w <= tok.cx <= 0.94 * w):
+            continue
+        txt = _norm_ocr_text(tok.text.strip())
+        # Normalize 'НеHmax=42,86' / 'łmax=293.16' -> standard H labels
+        txt_clean = re.sub(r"\s+", " ", txt)
+        if m := _CALLOUT_ELEV_RE.search(txt_clean):
+            lbl = _ascii_upper(re.sub(r"\s+", "", m.group(1)))
+            val = _parse_elev_value(m.group(2))
+            if val is None:
+                continue
+            if "HS" in lbl:
+                callouts["HS"] = val
+            if "HE" in lbl:
+                callouts["HE"] = val
+            if "HMAX" in lbl:
+                callouts["HMAX"] = val
+            if "HMIN" in lbl:
+                callouts["HMIN"] = val
+    return callouts
+
+
+def _parse_excel_hydrotest_profile_image(
     pil_img: Image.Image,
     filename: str,
     page_idx: int = 0,
     initial_tokens: list[OcrToken] | None = None,
+    raw_rgb_img: Image.Image | None = None,
 ) -> ParsedSheet:
     """
-    Parse a Hydrostatic Test Activity Section Profile sheet (such as 'Section 13..23'):
-      - Extracts EM range, Hs/Hmax/Hmin/He callouts (excluding YM from KP axis),
-      - Runs targeted 2x ROI OCR on any incomplete callout block,
-      - Extracts WT dimension bar segments with mathematical closure against section length,
-      - Digitizes & linearly calibrates the raster profile curve for continuous elevation points.
+    Parse Excel-chart scanned hydrotest profile sheets (e.g. Pozantı 'N. BÖLÜM'):
+      - Calibrates Y-axis from numeric ticks,
+      - Reads vertical X-axis KP ticks via 3x 270°-CCW strip OCR (categorical axis — no linear resampling),
+      - Isolates the blue polyline in RGB space to locate every vertex Y,
+      - Reads boxed per-vertex pipe elevations with 3x ROI recovery,
+      - Cross-validates vertices vs callout boxes vs summary table + UZUNLUK,
+      - Emits pipe-elevation-only ElevationPoints (pipe_elev_m == ground_elev_m) + uniform WT from prose note.
     """
     w, h = pil_img.size
     warnings: list[str] = []
@@ -745,6 +1147,289 @@ def parse_hydrotest_section_profile_image(
             tokens = full_toks
         elif ocr_warn and not tokens:
             warnings.append(f"{filename} (Sayfa {page_idx + 1}): {ocr_warn}")
+
+    # Section title (e.g. '1. BÖLÜM', '5. BÖLÜM') from top header
+    sec_name = ""
+    for t in tokens:
+        if t.cy <= 0.25 * h:
+            sec_num = _extract_section_num(_norm_ocr_text(t.text))
+            if sec_num is not None:
+                sec_name = f"{sec_num}. BÖLÜM" if "BOLUM" in _ascii_upper(t.text) else f"Section {sec_num}"
+                break
+
+    calib = _calibrate_excel_y_axis(tokens, w, h)
+    if calib is None:
+        return ParsedSheet(
+            filename=filename,
+            file_type="image",
+            parser_mode="scanned_hydrotest_excel_profile",
+            section_name=sec_name,
+            confidence=0.3,
+            warnings=[f"{filename} (Sayfa {page_idx + 1}): Y-ekseni yükseklik skalası kalibre edilemedi."],
+        )
+
+    slope, intercept, axis_cx, y_plot_top, y_plot_bot, z_span = calib
+    kp_ticks = _extract_excel_x_axis_kps(pil_img, tokens, axis_cx, y_plot_bot)
+    summary = _parse_excel_summary_table(tokens, w, h, y_plot_bot)
+    callouts = _extract_excel_callouts(tokens, w, h, y_plot_bot)
+
+    text_dump = _norm_ocr_text(tokens_to_lines(tokens))
+    od_mm = extract_od_mm_from_text(text_dump)
+    smys_mpa = parse_number(m.group(1)) if (m := SMYS_PATTERN.search(text_dump)) else None
+    grade = m.group(1).upper() if (m := GRADE_PATTERN.search(text_dump)) else None
+    if smys_mpa is None and grade is not None:
+        smys_mpa = infer_smys_from_grade(grade)
+    design_p = parse_number(m.group(1)) if (m := DESIGN_P_PATTERN.search(text_dump)) else None
+    uniform_wt_mm = _extract_uniform_wt_from_text(text_dump)
+
+    if len(kp_ticks) < 2:
+        warnings.append(f"{filename} (Sayfa {page_idx + 1}, {sec_name or 'Profil'}): X-ekseni KP etiketleri okunamadı.")
+        return ParsedSheet(
+            filename=filename,
+            file_type="image",
+            parser_mode="scanned_hydrotest_excel_profile",
+            section_name=sec_name,
+            od_mm=od_mm,
+            default_wall_thickness_mm=uniform_wt_mm,
+            smys_mpa=smys_mpa,
+            material_grade=grade,
+            design_pressure_bar=design_p,
+            confidence=0.3,
+            warnings=warnings,
+        )
+
+    # RGB blue-curve isolation strictly inside the chart box (signatures below y_plot_bot excluded)
+    rgb_src = raw_rgb_img if (raw_rgb_img is not None and raw_rgb_img.size == pil_img.size) else pil_img
+    arr = np.asarray(rgb_src.convert("RGB"), dtype=np.int16)
+    blue_mask = (arr[:, :, 2] - np.maximum(arr[:, :, 0], arr[:, :, 1]) > 22) & (arr[:, :, 2] > 80) & (arr[:, :, 0] < 185)
+    py0 = max(0, int(y_plot_top - 0.025 * h))
+    py1 = min(h, int(y_plot_bot + 0.010 * h))
+
+    dxs = [kp_ticks[i + 1][0] - kp_ticks[i][0] for i in range(len(kp_ticks) - 1)]
+    median_dx = float(np.median(dxs)) if dxs else 0.06 * w
+
+    # Sample blue curve elevation at each vertex X
+    z_curve: list[float | None] = []
+    y_curve_px: list[float | None] = []
+    for x_px, _kp in kp_ticks:
+        xi0 = max(0, int(round(x_px - 5)))
+        xi1 = min(w, int(round(x_px + 6)))
+        sub = blue_mask[py0:py1, xi0:xi1]
+        ys_hit, _ = np.where(sub)
+        if len(ys_hit) == 0:
+            # Widen slightly if marker gap occurs right at tick center
+            xi0w = max(0, int(round(x_px - 12)))
+            xi1w = min(w, int(round(x_px + 13)))
+            ys_hit, _ = np.where(blue_mask[py0:py1, xi0w:xi1w])
+        if len(ys_hit) > 0:
+            ym = float(py0 + np.median(ys_hit))
+            y_curve_px.append(ym)
+            z_curve.append(float(slope * ym + intercept))
+        else:
+            y_curve_px.append(None)
+            z_curve.append(None)
+
+    # Collect boxed numeric elevation tokens inside the plot area (excluding Y-axis, X-axis, and H* callouts)
+    box_nums: list[tuple[float, float, float, float]] = []
+    for tok in tokens:
+        if not (axis_cx + 0.025 * w <= tok.cx <= 0.94 * w and py0 - 0.02 * h <= tok.cy <= y_plot_bot + 0.008 * h):
+            continue
+        raw = _norm_ocr_text(tok.text.strip())
+        if _CALLOUT_ELEV_RE.search(raw) or KP_PATTERN.search(raw) or "+" in raw:
+            continue
+        stripped = _strip_box_noise(raw)
+        if not re.fullmatch(r"-?\d+[.,]\d{1,2}", stripped):
+            continue
+        val = _parse_elev_value(stripped)
+        if val is not None:
+            box_nums.append((tok.cx, tok.cy, val, tok.confidence))
+
+    # Match each vertex to its boxed elevation label; run 3x ROI recovery where missing
+    elev_tol = max(2.8, 0.06 * z_span)
+    points: list[ElevationPoint] = []
+    used_boxes: set[int] = set()
+
+    for idx, (x_px, kp_m) in enumerate(kp_ticks):
+        yc = y_curve_px[idx]
+        zc = z_curve[idx]
+
+        best_bi: int | None = None
+        best_dist = 1e9
+        for bi, (bx, by, bval, _bconf) in enumerate(box_nums):
+            if bi in used_boxes:
+                continue
+            dx = abs(bx - x_px)
+            if dx > 0.44 * median_dx:
+                continue
+            if yc is not None:
+                dy = abs(by - yc)
+                if dy > 0.075 * h:
+                    continue
+                if zc is not None and abs(bval - zc) > elev_tol:
+                    continue
+                dist = dx + 1.5 * dy
+            else:
+                dist = dx
+            if dist < best_dist:
+                best_dist = dist
+                best_bi = bi
+
+        z_pipe: float | None = None
+        pt_conf = 0.97
+
+        if best_bi is not None:
+            used_boxes.add(best_bi)
+            z_pipe = box_nums[best_bi][2]
+        elif yc is not None:
+            # Targeted 3x ROI recovery around (x_px, yc)
+            rx0 = max(int(axis_cx + 0.02 * w), int(round(x_px - 0.46 * median_dx)))
+            rx1 = min(w, int(round(x_px + 0.46 * median_dx)))
+            ry0 = max(0, int(round(yc - 0.075 * h)))
+            ry1 = min(int(y_plot_bot + 0.01 * h), int(round(yc + 0.075 * h)))
+            if rx1 - rx0 >= 24 and ry1 - ry0 >= 20:
+                roi = pil_img.crop((rx0, ry0, rx1, ry1))
+                roi_up = roi.resize((roi.size[0] * 3, roi.size[1] * 3), Image.Resampling.LANCZOS)
+                roi_up = ImageEnhance.Contrast(ImageOps.autocontrast(roi_up, cutoff=1)).enhance(1.3)
+                roi_toks, _, _ = ocr_pil_image(roi_up)
+                roi_cands: list[tuple[float, float]] = []
+                for rt in roi_toks:
+                    rraw = _norm_ocr_text(rt.text.strip())
+                    if _CALLOUT_ELEV_RE.search(rraw) or KP_PATTERN.search(rraw) or "+" in rraw:
+                        continue
+                    rstr = _strip_box_noise(rraw)
+                    if not re.fullmatch(r"-?\d+[.,]\d{1,2}", rstr):
+                        continue
+                    rv = _parse_elev_value(rstr)
+                    if rv is not None and (zc is None or abs(rv - zc) <= elev_tol):
+                        rcx = rx0 + rt.cx / 3.0
+                        rcy = ry0 + rt.cy / 3.0
+                        roi_cands.append((abs(rcx - x_px) + 1.5 * abs(rcy - yc), rv))
+                if roi_cands:
+                    roi_cands.sort(key=lambda p: p[0])
+                    z_pipe = roi_cands[0][1]
+                    pt_conf = 0.94
+
+        if z_pipe is None and zc is not None:
+            z_pipe = round(zc, 2)
+            pt_conf = 0.84
+
+        if z_pipe is not None:
+            points.append(
+                ElevationPoint(
+                    kp_m=round(kp_m, 3),
+                    ground_elev_m=round(z_pipe, 3),
+                    pipe_elev_m=round(z_pipe, 3),
+                    source_file=filename,
+                    confidence=pt_conf,
+                )
+            )
+
+    points.sort(key=lambda p: p.kp_m)
+
+    # 3-way Cross-Validation: Chart vertices vs Summary Table vs Callout Boxes + UZUNLUK
+    sec_tag = f"{filename} ({sec_name or f'Sayfa {page_idx + 1}'})"
+    if len(points) >= 2:
+        pts_len = points[-1].kp_m - points[0].kp_m
+        if "UZUNLUK" in summary and abs(pts_len - summary["UZUNLUK"]) > 2.0:
+            warnings.append(
+                f"{sec_tag}: KP uzunluğu ({pts_len:.2f} m) ile tablo UZUNLUK ({summary['UZUNLUK']:.2f} m) "
+                f"arasında {abs(pts_len - summary['UZUNLUK']):.2f} m fark var."
+            )
+
+        pts_hs = points[0].effective_elevation_m()
+        pts_he = points[-1].effective_elevation_m()
+        pts_min_pt = min(points, key=lambda p: p.effective_elevation_m())
+        pts_max_pt = max(points, key=lambda p: p.effective_elevation_m())
+        pts_hmin = pts_min_pt.effective_elevation_m()
+        pts_hmax = pts_max_pt.effective_elevation_m()
+
+        checks = [
+            ("Hs", pts_hs, points[0].kp_m, summary.get("HS"), callouts.get("HS")),
+            ("He", pts_he, points[-1].kp_m, summary.get("HE"), callouts.get("HE")),
+            ("Hmin", pts_hmin, pts_min_pt.kp_m, summary.get("HMIN"), callouts.get("HMIN")),
+            ("Hmax", pts_hmax, pts_max_pt.kp_m, summary.get("HMAX"), callouts.get("HMAX")),
+        ]
+        for field_lbl, g_val, g_kp, tbl_val, cal_val in checks:
+            if tbl_val is not None and abs(g_val - tbl_val) > 0.05:
+                diff = abs(g_val - tbl_val)
+                dp_bar = diff * 0.098
+                kp_km = int(g_kp // 1000)
+                kp_rem = g_kp - kp_km * 1000
+                warnings.append(
+                    f"{sec_tag}: Grafik {field_lbl} ({g_val:.2f} m @ {kp_km}+{kp_rem:03.0f}) ile "
+                    f"özet tablo {field_lbl} ({tbl_val:.2f} m) arasında {diff:.2f} m ({dp_bar:.2f} bar) fark var; "
+                    f"doğrulanmış grafik köşe kotu ({g_val:.2f} m) esas alındı."
+                )
+            if cal_val is not None and abs(g_val - cal_val) > 0.05:
+                diff = abs(g_val - cal_val)
+                dp_bar = diff * 0.098
+                warnings.append(
+                    f"{sec_tag}: Grafik {field_lbl} ({g_val:.2f} m) ile çağrı kutusu {field_lbl} "
+                    f"({cal_val:.2f} m) arasında {diff:.2f} m ({dp_bar:.2f} bar) tutarsızlık tespit edildi "
+                    f"(yazım/kopyalama hatası olabilir); grafik değeri ({g_val:.2f} m) korundu."
+                )
+
+    wt_segs: list[WallThicknessSegment] = []
+    if uniform_wt_mm is not None and len(points) >= 2 and points[-1].kp_m > points[0].kp_m:
+        wt_segs.append(
+            WallThicknessSegment(
+                start_kp_m=round(points[0].kp_m, 3),
+                end_kp_m=round(points[-1].kp_m, 3),
+                wall_thickness_mm=round(uniform_wt_mm, 3),
+                confidence=0.94,
+            )
+        )
+
+    mean_conf = round(sum(p.confidence for p in points) / len(points), 3) if points else 0.3
+
+    return ParsedSheet(
+        filename=filename,
+        file_type="image",
+        parser_mode="scanned_hydrotest_excel_profile",
+        section_name=sec_name,
+        points=points,
+        wt_segments=wt_segs,
+        od_mm=od_mm,
+        default_wall_thickness_mm=uniform_wt_mm,
+        smys_mpa=smys_mpa,
+        material_grade=grade,
+        design_pressure_bar=design_p,
+        confidence=mean_conf,
+        warnings=warnings,
+    )
+
+
+def parse_hydrotest_section_profile_image(
+    pil_img: Image.Image,
+    filename: str,
+    page_idx: int = 0,
+    initial_tokens: list[OcrToken] | None = None,
+    raw_rgb_img: Image.Image | None = None,
+) -> ParsedSheet:
+    """
+    Parse a Hydrostatic Test Profile sheet (either BOTAŞ hatched-polygon 'Section N' or Excel-chart 'N. BÖLÜM'):
+      - Extracts pipe elevation points (pipe_elev_m; no separate ground elevation needed),
+      - Extracts OD, WT (strip or prose fallback), and emits cross-validation warnings.
+    """
+    w, h = pil_img.size
+    warnings: list[str] = []
+
+    tokens = list(initial_tokens) if initial_tokens is not None else []
+    if not tokens or max(w, h) > 2800:
+        full_toks, _eng, ocr_warn = ocr_pil_image(pil_img)
+        if full_toks:
+            tokens = full_toks
+        elif ocr_warn and not tokens:
+            warnings.append(f"{filename} (Sayfa {page_idx + 1}): {ocr_warn}")
+
+    if is_excel_hydrotest_profile(tokens):
+        return _parse_excel_hydrotest_profile_image(
+            pil_img,
+            filename,
+            page_idx=page_idx,
+            initial_tokens=tokens,
+            raw_rgb_img=raw_rgb_img,
+        )
 
     start_em, end_em, sec_name = _extract_title_em_range(tokens, w, h)
     blocks = _group_callout_blocks(tokens, w, h)
@@ -880,18 +1565,20 @@ def parse_hydrotest_section_profile_image(
                     ElevationPoint(
                         kp_m=round(float(kp_val), 2),
                         ground_elev_m=round(z_val, 3),
+                        pipe_elev_m=round(z_val, 3),
                         source_file=filename,
                         confidence=0.90,
                     )
                 )
 
-    # Inject exact OCR anchors (authoritative elevations at exact EM chainages)
+    # Inject exact OCR anchors (authoritative pipe elevations at exact EM chainages)
     for a_kp, _, a_z, _, _ in anchors:
         if not any(abs(p.kp_m - a_kp) <= 0.1 for p in points):
             points.append(
                 ElevationPoint(
                     kp_m=round(a_kp, 2),
                     ground_elev_m=round(a_z, 3),
+                    pipe_elev_m=round(a_z, 3),
                     source_file=filename,
                     confidence=0.96,
                 )
@@ -935,13 +1622,24 @@ def parse_hydrotest_section_profile_image(
                     )
                 )
 
-    text_dump = tokens_to_lines(tokens)
+    text_dump = _norm_ocr_text(tokens_to_lines(tokens))
     od_mm = extract_od_mm_from_text(text_dump)
     smys_mpa = parse_number(m.group(1)) if (m := SMYS_PATTERN.search(text_dump)) else None
     grade = m.group(1).upper() if (m := GRADE_PATTERN.search(text_dump)) else None
     if smys_mpa is None and grade is not None:
         smys_mpa = infer_smys_from_grade(grade)
     design_p = parse_number(m.group(1)) if (m := DESIGN_P_PATTERN.search(text_dump)) else None
+    uniform_wt_mm = _extract_uniform_wt_from_text(text_dump)
+    if not wt_segs and uniform_wt_mm is not None and start_em is not None and end_em is not None and end_em > start_em:
+        wt_segs.append(
+            WallThicknessSegment(
+                start_kp_m=round(start_em, 3),
+                end_kp_m=round(end_em, 3),
+                wall_thickness_mm=round(uniform_wt_mm, 3),
+                confidence=0.90,
+            )
+        )
+    default_wt_mm = wt_segs[0].wall_thickness_mm if wt_segs else uniform_wt_mm
 
     mean_conf = round(sum(p.confidence for p in points) / len(points), 3) if points else 0.3
 
@@ -955,6 +1653,7 @@ def parse_hydrotest_section_profile_image(
         features=features,
         water_sources=waters,
         od_mm=od_mm,
+        default_wall_thickness_mm=default_wt_mm,
         smys_mpa=smys_mpa,
         material_grade=grade,
         design_pressure_bar=design_p,

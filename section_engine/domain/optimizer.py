@@ -896,6 +896,7 @@ def _synthesize_existing_section_points(sec: ExistingSectionInput) -> list[Eleva
             ElevationPoint(
                 kp_m=round(k, 3),
                 ground_elev_m=round(z, 3),
+                pipe_elev_m=round(z, 3),
                 source_file=sec.source_file or "manuel",
                 confidence=round(sec.confidence, 3),
             )
@@ -989,7 +990,10 @@ def evaluate_existing_sections(
             water_sources=list(sec.water_sources),
             warnings=list(sec.warnings),
         )
-        res = evaluate_section(sub_profile, sec.start_kp_m, sec.end_kp_m, policy, section_no=idx + 1)
+        sec_nos = [s.section_no for s in ordered]
+        use_sec_no = len(sec_nos) == len(set(sec_nos)) and all(n > 0 for n in sec_nos)
+        target_sec_no = sec.section_no if use_sec_no else (idx + 1)
+        res = evaluate_section(sub_profile, sec.start_kp_m, sec.end_kp_m, policy, section_no=target_sec_no)
         if sec.name:
             res = res.model_copy(update={"section_name": sec.name.strip()})
         evaluated_sections.append(res)
