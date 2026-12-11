@@ -2,6 +2,13 @@
 
 Bu projedeki önemli değişiklikler [Semantic Versioning](https://semver.org/lang/tr/) kurallarına göre aşağıda belgelenir.
 
+## [1.5.3] - 2026-12-11
+
+### Eklendi ve İyileştirildi
+- **Excel-Grafik Şablonlu Taranmış Hidrostatik Test Profili Okuyucu:** `HİDROSTATİK TEST PROFİLİ` / `N. BÖLÜM` formatındaki yan/dikey taranmış Excel çizgi grafik paftaları için otomatik yön tespiti (`Y`-ekseni monotonluk kontrolü + KP bonusu sınırı), `Y`-ekseni piksel kalibrasyonu, `3×` `270° CCW` dikey X-ekseni KP şeridi OCR'ı, RGB mavi eğri izolasyonu, kutulu köşe kotları ve `3×` ROI kurtarma akışı eklendi (Pozantı 16" DGBH paftalarında `51/51` tam köşe doğruluğu).
+- **Yalnızca Boru Kotu (`pipe_elev_m`) Odaklı Çıkarım & Tek Tip WT/Çap Desteği:** Taranmış hidrostatik test profillerinde (hem Excel-grafik hem BOTAŞ/Hizan) yalnızca boru kotu (`pipe_elev_m == ground_elev_m`) üretilir; `16'' POZANTI İLÇESİ DGBH` gibi proje adlarından çap (`406.4 mm`) ve `NOT: Boru et kalınlığı 5.20 mm` metinlerinden tek tip et kalınlığı korunur.
+- **3 Yönlü Çapraz Doğrulama & Bölüm Süreklilik Uyarıları:** Grafik köşeleri, çağrı kutuları (`Hs`, `He`, `Hmin`, `Hmax`, `HeHmax`, `HsHmin`) ve alt özet tablo + `UZUNLUK` değerleri karşılaştırılarak pafta içi çizim çelişkileri (ör. tablo/çağrı sapmaları bar etkisiyle) ve eksik bölüm boşlukları otomatik uyarılır; açık bölüm numaraları (`1, 2, 5, 6`) korunur.
+
 ## [1.5.2] - 2026-12-07
 
 ### Düzeltildi ve Sertleştirildi
